@@ -11,27 +11,63 @@ from PIL import Image
 USER_AGENT = "mendel-research/0.1 (museum open-access study)"
 
 
-def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
-    try:
-        from datasets import load_dataset
-    except ImportError as exc:
-        raise ImportError(
-            "Install the data extra to stream metmuseum/openaccess: pip install -e .[data]"
-        ) from exc
+ROWS_URL = "https://datasets-server.huggingface.co/rows"
 
-    dataset = load_dataset("metmuseum/openaccess", split="train", streaming=True)
+
+def _auth_headers() -> dict[str, str]:
+    headers = {"User-Agent": USER_AGENT}
+    try:
+        from huggingface_hub import get_token
+    except ImportError:
+        return headers
+    token = get_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
+    """Yield Met rows from the Hugging Face dataset viewer.
+
+    The Hub parquet shards embed full images and are several gigabytes each.
+    The viewer returns catalog fields and image URLs without downloading those shards.
+    """
+    offset = 0
+    page_size = 100
     yielded = 0
-    for row in dataset:
-        image_url = row.get("primaryImage")
-        if not image_url:
-            continue
-        yield {
-            "objectID": row["objectID"],
-            "primaryImage": image_url,
-        }
-        yielded += 1
+    while True:
+        remaining = None if limit is None else max(limit - yielded, 1)
+        length = page_size if remaining is None else min(page_size, remaining + 20)
         if limit is not None and yielded >= limit:
             break
+        response = requests.get(
+            ROWS_URL,
+            params={
+                "dataset": "metmuseum/openaccess",
+                "config": "default",
+                "split": "train",
+                "offset": offset,
+                "length": length,
+            },
+            headers=_auth_headers(),
+            timeout=60,
+        )
+        response.raise_for_status()
+        rows = [item["row"] for item in response.json().get("rows", [])]
+        if not rows:
+            break
+        for row in rows:
+            image_url = row.get("primaryImage")
+            if not image_url:
+                continue
+            yield {
+                "objectID": row["objectID"],
+                "primaryImage": image_url,
+            }
+            yielded += 1
+            if limit is not None and yielded >= limit:
+                return
+        offset += len(rows)
 
 
 def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:

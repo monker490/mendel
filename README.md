@@ -24,6 +24,12 @@ python -m pip install -e .[dev,data]
 python -m pytest
 ```
 
+Optional Hugging Face login, once, in a terminal. Do not put the token in a notebook:
+
+```bash
+python -c "from huggingface_hub import login; login()"
+```
+
 ## Paper 1 local pilot
 
 ```bash
