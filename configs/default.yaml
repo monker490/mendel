@@ -1,0 +1,37 @@
+seed: 17
+prompt: "Describe what you see."
+policy_model: "Qwen/Qwen3-VL-8B-Instruct"
+debug_policy_model: "Qwen/Qwen2.5-VL-3B-Instruct"
+text_to_image_model: "stabilityai/stable-diffusion-3-medium-diffusers"
+judge_model: "Qwen/Qwen2.5-VL-7B-Instruct"
+dataset: "metmuseum/openaccess"
+
+split:
+  train: 0.90
+  val: 0.05
+  test: 0.05
+  group_by: primaryImage
+
+reward:
+  english_gate: 0.55
+  weights:
+    english: 0.30
+    cycle: 0.40
+    precision: 0.30
+  length_ratio_low: 0.5
+  length_ratio_high: 2.0
+  min_words: 8
+  max_words: 220
+
+grpo:
+  num_generations: 8
+  learning_rate: 5.0e-6
+  lora_rank: 64
+  lora_dropout: 0.05
+  epochs: 1
+  kl_beta: 0.0
+  clip_eps: 0.2
+
+eval:
+  retrieval_distractors: 15
+  human_pairwise_n: 100

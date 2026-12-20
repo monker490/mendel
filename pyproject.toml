@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mendel"
+version = "0.1.0"
+description = "Label-free museum image description learning with balanced cycle-consistency rewards."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=1.26",
+  "pillow>=10.0",
+  "pyyaml>=6.0",
+  "requests>=2.31",
+]
+
+[project.optional-dependencies]
+data = [
+  "datasets>=3.0",
+  "huggingface_hub>=0.24",
+  "pyarrow>=16.0",
+]
+train = [
+  "torch>=2.3",
+  "transformers>=4.51",
+  "accelerate>=0.33",
+  "peft>=0.12",
+  "diffusers>=0.30",
+  "dreamsim>=0.2",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+mendel-build-splits = "mendel.cli:build_splits"
+mendel-score = "mendel.cli:score_captions"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

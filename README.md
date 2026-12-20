@@ -1,0 +1,38 @@
+# Mendel
+
+Paper 1 builds a descriptive vocabulary from Metropolitan Museum of Art Open Access images.
+
+The model sees an artwork and the prompt `Describe what you see.` It is trained with GRPO. Catalog titles, artists, and captions are not used as targets. Music description starts only after this image-vocabulary checkpoint exists.
+
+## Reward
+
+1. Coherent English first: clarity, fluency, and coherence.
+2. CycleCap visual match: reconstruct an image from the description and compare it with the original using DreamSim.
+3. BalCapRL precision: keep claims that are pointable and visible.
+4. Decoupled group normalization so one reward cannot hide the others.
+
+Protocol: [`paper/protocol.md`](paper/protocol.md). Manuscript skeleton: [`paper/paper1.md`](paper/paper1.md).
+
+## Notebook
+
+Start with [`notebooks/01_met_ingest.ipynb`](notebooks/01_met_ingest.ipynb). It shows how a Met photograph becomes a model input: image plus `Describe what you see.`
+
+## Setup
+
+```bash
+python -m pip install -e .[dev,data]
+python -m pytest
+```
+
+## Paper 1 local pilot
+
+```bash
+python -m mendel build-splits --config configs/paper1.yaml --limit 240 --out data/paper1/splits
+python -m mendel prepare-pilot --config configs/paper1.yaml
+```
+
+Training, CycleCap reconstruction, and the zero-shot VLM baseline need a GPU and `pip install -e .[train]`.
+
+## Current status
+
+The Paper 1 data path, English evaluation, reward math, and tests run locally. No journal numbers are claimed yet.

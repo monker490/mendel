@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from mendel.data import download_image, read_jsonl, write_jsonl
+
+
+def local_image_path(image_dir: Path, object_id: int) -> Path:
+    return image_dir / f"{object_id}.jpg"
+
+
+def materialize_records(
+    records: list[dict[str, Any]],
+    image_dir: Path,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Download images and keep only label-free Paper 1 fields."""
+    prepared: list[dict[str, Any]] = []
+    for record in records:
+        if limit is not None and len(prepared) >= limit:
+            break
+        object_id = int(record["object_id"])
+        path = download_image(record["image_url"], local_image_path(image_dir, object_id))
+        prepared.append(
+            {
+                "object_id": object_id,
+                "image_path": path.as_posix(),
+                "prompt": record["prompt"],
+            }
+        )
+    return prepared
+
+
+def prepare_split_file(
+    split_path: Path,
+    image_dir: Path,
+    out_path: Path,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    records = materialize_records(read_jsonl(split_path), image_dir, limit=limit)
+    write_jsonl(out_path, records)
+    return records

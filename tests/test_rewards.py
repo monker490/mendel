@@ -1,0 +1,35 @@
+from mendel.rewards import RewardConfig, score_group
+
+
+GOOD = "A bronze vessel stands on a wooden shelf. The rim is worn and the body is dark green."
+BETTER = (
+    "A dark green bronze vessel stands on a wooden shelf. "
+    "The rim is chipped, and two handles rise above the body."
+)
+BAD = "vessel vessel vessel vessel vessel vessel vessel vessel"
+
+
+def test_english_gate_zeros_visual_rewards() -> None:
+    scored, _ = score_group(
+        image="unused",
+        captions=[BAD, GOOD, BETTER],
+        cycle_fn=lambda image, text: 0.9,
+        precision_fn=lambda image, text: 0.8,
+    )
+    assert scored[0].gated is True
+    assert scored[0].cycle == 0.0
+    assert scored[0].precision == 0.0
+    assert scored[1].gated is False
+    assert scored[1].cycle == 0.9
+
+
+def test_better_cycle_score_gets_higher_advantage() -> None:
+    scored, advantages = score_group(
+        image="unused",
+        captions=[GOOD, BETTER, GOOD],
+        config=RewardConfig(english_gate=0.4),
+        cycle_fn=lambda image, text: 0.2 if text == GOOD else 0.8,
+        precision_fn=lambda image, text: 0.5,
+    )
+    assert advantages[1] > advantages[0]
+    assert scored[1].cycle == 0.8

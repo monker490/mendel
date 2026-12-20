@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from mendel.baseline import run_baseline
+from mendel.config import load_config
+from mendel.data import iter_met_rows, read_jsonl, write_jsonl
+from mendel.metrics import score_caption_row, summarize_scores
+from mendel.prepare import prepare_split_file
+from mendel.rewards import RewardConfig, score_group
+from mendel.splits import build_split_records
+from mendel.train import train_paper1
+
+
+def build_splits(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build label-free Met image splits.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--out", default="data/splits")
+    parser.add_argument("--limit", type=int, default=None)
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    rows = list(iter_met_rows(limit=args.limit))
+    splits = build_split_records(
+        rows,
+        seed=int(cfg["seed"]),
+        train=float(cfg["split"]["train"]),
+        val=float(cfg["split"]["val"]),
+        prompt=str(cfg["prompt"]),
+    )
+    out_dir = Path(args.out)
+    for name, records in splits.items():
+        write_jsonl(out_dir / f"{name}.jsonl", records)
+        print(f"{name}: {len(records)}")
+
+
+def prepare_pilot(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Download a Paper 1 pilot image set.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--splits", default="data/paper1/splits")
+    parser.add_argument("--images", default="data/paper1/images")
+    parser.add_argument("--out", default="data/paper1/manifests")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    limits = {
+        "train": int(cfg["pilot"]["download_train"]),
+        "val": int(cfg["pilot"]["download_val"]),
+        "test": int(cfg["pilot"]["download_test"]),
+    }
+    image_dir = Path(args.images)
+    for name, limit in limits.items():
+        records = prepare_split_file(
+            Path(args.splits) / f"{name}.jsonl",
+            image_dir,
+            Path(args.out) / f"{name}.jsonl",
+            limit=limit,
+        )
+        print(f"{name}: {len(records)} images")
+
+
+def evaluate(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Score Paper 1 caption files locally.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--captions", required=True)
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    scored = [
+        score_caption_row(
+            row,
+            english_gate=float(cfg["reward"]["english_gate"]),
+            min_words=int(cfg["reward"]["min_words"]),
+            max_words=int(cfg["reward"]["max_words"]),
+        )
+        for row in read_jsonl(Path(args.captions))
+    ]
+    summary = summarize_scores(scored)
+    payload = {"summary": summary, "items": scored}
+    text = json.dumps(payload, indent=2)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(text)
+
+
+def baseline(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run the zero-shot Paper 1 baseline.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--manifest", default="data/paper1/manifests/test.jsonl")
+    parser.add_argument("--out", default="outputs/paper1/baseline-test.jsonl")
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    model_name = cfg["debug_policy_model"] if args.debug else cfg["policy_model"]
+    rows = run_baseline(Path(args.manifest), Path(args.out), model_name=str(model_name))
+    print(f"wrote {len(rows)} captions to {args.out}")
+
+
+def train(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Start Paper 1 GRPO training.")
+    parser.parse_args(argv)
+    train_paper1()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Mendel Paper 1 commands")
+    parser.add_argument(
+        "command",
+        choices=[
+            "build-splits",
+            "prepare-pilot",
+            "score-captions",
+            "evaluate",
+            "baseline",
+            "train",
+        ],
+    )
+    args, rest = parser.parse_known_args(argv)
+    commands = {
+        "build-splits": build_splits,
+        "prepare-pilot": prepare_pilot,
+        "score-captions": score_captions,
+        "evaluate": evaluate,
+        "baseline": baseline,
+        "train": train,
+    }
+    commands[args.command](rest)
+
+
+def score_captions(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Score a local caption group.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--captions", required=True, help="JSON list of caption strings")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    reward_cfg = RewardConfig(
+        english_gate=float(cfg["reward"]["english_gate"]),
+        min_words=int(cfg["reward"]["min_words"]),
+        max_words=int(cfg["reward"]["max_words"]),
+        length_ratio_low=float(cfg["reward"]["length_ratio_low"]),
+        length_ratio_high=float(cfg["reward"]["length_ratio_high"]),
+        weights=dict(cfg["reward"]["weights"]),
+    )
+    captions = json.loads(Path(args.captions).read_text(encoding="utf-8"))
+    scored, advantages = score_group(image=None, captions=captions, config=reward_cfg)
+    payload = {
+        "advantages": advantages,
+        "items": [item.__dict__ for item in scored],
+    }
+    print(json.dumps(payload, indent=2))
