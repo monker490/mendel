@@ -91,7 +91,7 @@ For one description the input is:
 
 1. The Met image
 2. The chat prompt, ending at `Describe what you see.`
-3. The sampled caption, appended after that prompt
+3. The sampled caption token ids, appended after that prompt
 
 The model does not return one probability for the whole sentence. At every position it returns a score for every token in the vocabulary. Softmax turns those scores into probabilities. The trainer keeps only the probability of the token that actually comes next.
 

@@ -1,4 +1,4 @@
-from mendel.generate import banned_non_latin_token_ids
+from mendel.generate import banned_non_latin_token_ids, with_eos
 
 
 class FakeTokenizer:
@@ -23,3 +23,9 @@ class FakeTokenizer:
 def test_banned_tokens_include_chinese_pieces() -> None:
     banned = banned_non_latin_token_ids(FakeTokenizer())
     assert banned == [2]
+
+
+def test_with_eos_appends_missing_end_token() -> None:
+    assert with_eos([4, 5], 2) == [4, 5, 2]
+    assert with_eos([4, 5, 2], 2) == [4, 5, 2]
+    assert with_eos([], 2) == [2]

@@ -5,6 +5,14 @@ from typing import Any
 from mendel.english import contains_non_english_script
 
 _PROCESSOR_CACHE: dict[int, tuple[Any, Any]] = {}
+SEQUENCE_KEYS = ("attention_mask", "mm_token_type_ids", "token_type_ids")
+
+
+def with_eos(token_ids: list[int], eos_id: int | None) -> list[int]:
+    ids = [int(token_id) for token_id in token_ids]
+    if eos_id is not None and (not ids or ids[-1] != int(eos_id)):
+        ids.append(int(eos_id))
+    return ids
 
 
 def _token_piece(tokenizer: Any, token_id: int) -> str:

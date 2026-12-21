@@ -1,14 +1,19 @@
 from pathlib import Path
 
 import requests
+from PIL import Image
 
 from mendel.prepare import materialize_records
 
 
+def _write_image(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8), color=(12, 34, 56)).save(dest)
+
+
 def test_materialize_records_strips_urls_after_download(tmp_path: Path, monkeypatch) -> None:
     def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"fake-image")
+        _write_image(dest)
         return dest
 
     monkeypatch.setattr("mendel.prepare.download_image", fake_download)
@@ -37,8 +42,7 @@ def test_materialize_records_skips_missing_images(tmp_path: Path, monkeypatch) -
     def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
         if "missing" in url:
             raise requests.HTTPError("404")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"fake-image")
+        _write_image(dest)
         return dest
 
     monkeypatch.setattr("mendel.prepare.download_image", fake_download)
@@ -47,6 +51,35 @@ def test_materialize_records_skips_missing_images(tmp_path: Path, monkeypatch) -
             {
                 "object_id": 1,
                 "image_url": "https://images.example/missing.jpg",
+                "prompt": "Describe what you see.",
+            },
+            {
+                "object_id": 2,
+                "image_url": "https://images.example/2.jpg",
+                "prompt": "Describe what you see.",
+            },
+        ],
+        tmp_path,
+        limit=1,
+    )
+    assert [row["object_id"] for row in records] == [2]
+
+
+def test_materialize_records_skips_unreadable_images(tmp_path: Path, monkeypatch) -> None:
+    def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if "bad" in url:
+            dest.write_bytes(b"not-an-image")
+        else:
+            _write_image(dest)
+        return dest
+
+    monkeypatch.setattr("mendel.prepare.download_image", fake_download)
+    records = materialize_records(
+        [
+            {
+                "object_id": 1,
+                "image_url": "https://images.example/bad.jpg",
                 "prompt": "Describe what you see.",
             },
             {

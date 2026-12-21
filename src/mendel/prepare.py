@@ -4,8 +4,18 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from PIL import Image, UnidentifiedImageError
 
 from mendel.data import download_image, read_jsonl, write_jsonl
+
+
+def image_is_readable(path: Path) -> bool:
+    try:
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except (UnidentifiedImageError, OSError, ValueError):
+        return False
 
 
 def local_image_path(image_dir: Path, object_id: int) -> Path:
@@ -26,6 +36,8 @@ def materialize_records(
         object_id = int(record["object_id"])
         try:
             path = download_image(record["image_url"], local_image_path(image_dir, object_id))
+            if not image_is_readable(path):
+                raise OSError(f"unreadable image: {path}")
         except (requests.RequestException, OSError) as exc:
             print(f"skip {object_id}: {exc}", flush=True)
             continue

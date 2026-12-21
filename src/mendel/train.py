@@ -9,7 +9,7 @@ from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
 from mendel.english import caption_is_usable, heuristic_english_score
-from mendel.generate import latin_logits_processor
+from mendel.generate import SEQUENCE_KEYS, latin_logits_processor, with_eos
 from mendel.hub import require_training_models
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
@@ -78,6 +78,7 @@ class PolicyTrainer:
         self.skip_judge = skip_judge
         self._image_path: str | None = None
         self._image = None
+        self._completion_ids: dict[str, list[int]] = {}
         self.processor = AutoProcessor.from_pretrained(
             model_name,
             min_pixels=256 * 28 * 28,
@@ -129,10 +130,12 @@ class PolicyTrainer:
         self.model.eval()
         prompt_len = inputs["input_ids"].shape[1]
         captions = []
+        self._completion_ids = {}
         # One caption at a time so a 24 GB GPU can hold the vision activations.
         with torch.no_grad():
             for _ in range(n):
                 text = ""
+                completion_ids: list[int] = []
                 # Byte-level tokens can still assemble Chinese, so resample bad captions.
                 for _attempt in range(4):
                     output_ids = self.model.generate(
@@ -142,12 +145,16 @@ class PolicyTrainer:
                         temperature=float(self.grpo_cfg.get("temperature", 0.9)),
                         logits_processor=self._latin_processor,
                     )
+                    completion_ids = [
+                        int(token_id) for token_id in output_ids[0, prompt_len:].tolist()
+                    ]
                     text = self.processor.decode(
                         output_ids[0][prompt_len:], skip_special_tokens=True
                     ).strip()
                     if caption_is_usable(text):
                         break
                 captions.append(text)
+                self._completion_ids[text] = completion_ids
         torch.cuda.empty_cache()
         return captions
 
@@ -171,7 +178,15 @@ class PolicyTrainer:
             output_ids[0, prompt_len:], skip_special_tokens=True
         ).strip()
 
-    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
+    def _caption_token_ids(self, caption: str) -> list[int]:
+        cached = self._completion_ids.get(caption)
+        if cached:
+            return list(cached)
+        tokenizer = self.processor.tokenizer
+        encoded = tokenizer(caption, add_special_tokens=False)["input_ids"]
+        return with_eos(list(encoded), tokenizer.eos_token_id)
+
+    def _inputs_with_caption(self, record: dict[str, Any], caption: str) -> tuple[Any, int]:
         import torch
 
         image = self._load_image(record)
@@ -180,15 +195,34 @@ class PolicyTrainer:
             text=[prompt_text], images=[image], return_tensors="pt"
         )
         prompt_len = int(prompt_inputs["input_ids"].shape[1])
+        extra = torch.tensor(
+            [self._caption_token_ids(caption)],
+            dtype=prompt_inputs["input_ids"].dtype,
+        )
+        inputs = dict(prompt_inputs)
+        inputs["input_ids"] = torch.cat([prompt_inputs["input_ids"], extra], dim=1)
+        extra_len = int(extra.shape[1])
+        for key in SEQUENCE_KEYS:
+            if key not in prompt_inputs:
+                continue
+            pad_value = 1 if key == "attention_mask" else 0
+            pad = torch.full(
+                (prompt_inputs[key].shape[0], extra_len),
+                pad_value,
+                dtype=prompt_inputs[key].dtype,
+            )
+            inputs[key] = torch.cat([prompt_inputs[key], pad], dim=1)
+        return inputs, prompt_len
+
+    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
+        import torch
+
         values = []
-        start = max(prompt_len - 1, 0)
         # Score one caption at a time. A batch of eight museum images fills a 24 GB GPU.
         for caption in captions:
-            inputs = self.processor(
-                text=[prompt_text + caption],
-                images=[image],
-                return_tensors="pt",
-            ).to(self.device)
+            inputs, prompt_len = self._inputs_with_caption(record, caption)
+            inputs = {key: value.to(self.device) for key, value in inputs.items()}
+            start = max(prompt_len - 1, 0)
             outputs = self.model(**inputs)
             logits = outputs.logits[:, :-1, :]
             labels = inputs["input_ids"][:, 1:]
