@@ -185,6 +185,29 @@ def test_remote_has_results_reads_done_or_metrics(monkeypatch) -> None:
     assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is None
 
 
+def test_copy_results_ignores_partial_metrics_file(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 1
+            self.stdout = ""
+            self.stderr = "Connection closed"
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    local_dir = tmp_path / "vast-67056362"
+    local_dir.mkdir()
+    (local_dir / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+    copied = copy_results(
+        67056362,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
 def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> None:
     class Result:
         def __init__(self) -> None:

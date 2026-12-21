@@ -475,7 +475,7 @@ def copy_results(
             print(f"copy failed for {src}: {last_error}", flush=True)
         elif index == 0:
             train_copied = True
-    return train_copied or (local_dir / "metrics.jsonl").exists()
+    return train_copied
 
 
 def local_failed_without_results(local_dir: Path) -> bool:
@@ -588,8 +588,6 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     finally:
         if instance_id is not None and ssh_ready and local_dir is not None:
             copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
-            if not copied and (local_dir / "metrics.jsonl").exists():
-                copied = True
             if not copied:
                 if local_failed_without_results(local_dir):
                     keep_for_copy = False
