@@ -4,7 +4,7 @@ from typing import Any
 
 from mendel.english import contains_non_english_script
 
-_PROCESSOR_CACHE: dict[int, Any] = {}
+_PROCESSOR_CACHE: dict[int, tuple[Any, Any]] = {}
 
 
 def _token_piece(tokenizer: Any, token_id: int) -> str:
@@ -12,7 +12,9 @@ def _token_piece(tokenizer: Any, token_id: int) -> str:
     to_string = getattr(tokenizer, "convert_tokens_to_string", None)
     if callable(convert) and callable(to_string):
         token = convert(token_id)
-        if token is None:
+        if isinstance(token, list):
+            token = token[0] if token else ""
+        if not token:
             return ""
         return str(to_string([token]))
     return str(tokenizer.decode([token_id], skip_special_tokens=False))
@@ -31,8 +33,8 @@ def banned_non_latin_token_ids(tokenizer: Any) -> list[int]:
 def latin_logits_processor(tokenizer: Any) -> Any:
     """Keep sampling on Latin tokens so Qwen cannot switch into Chinese mid-caption."""
     cached = _PROCESSOR_CACHE.get(id(tokenizer))
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] is tokenizer:
+        return cached[1]
 
     from transformers import LogitsProcessor, LogitsProcessorList
 
@@ -54,5 +56,5 @@ def latin_logits_processor(tokenizer: Any) -> Any:
             return scores
 
     processor = LogitsProcessorList([_LatinOnly()])
-    _PROCESSOR_CACHE[id(tokenizer)] = processor
+    _PROCESSOR_CACHE[id(tokenizer)] = (tokenizer, processor)
     return processor

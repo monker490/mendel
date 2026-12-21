@@ -11,7 +11,9 @@ class FakeTokenizer:
     def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
         return self._pieces[ids[0]]
 
-    def convert_ids_to_tokens(self, token_id: int) -> str:
+    def convert_ids_to_tokens(self, token_id: int | list[int]) -> str | list[str]:
+        if isinstance(token_id, list):
+            return [self._pieces[item] for item in token_id]
         return self._pieces[token_id]
 
     def convert_tokens_to_string(self, tokens: list[str]) -> str:
