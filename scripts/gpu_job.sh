@@ -2,11 +2,24 @@
 # Runs on the rented GPU. Do not put tokens in this file.
 set -euo pipefail
 
-ROOT="${MENDEL_ROOT:-/workspace/mendel}"
-OUT="${MENDEL_OUT:-$ROOT/outputs/paper1/train}"
-HUB_REPO="${MENDEL_HUB_REPO:-}"
-CONFIG="${MENDEL_CONFIG:-configs/paper1.yaml}"
-SPLIT_LIMIT="${MENDEL_SPLIT_LIMIT:-240}"
+strip_cr() {
+  printf '%s' "${1//$'\r'/}"
+}
+
+ROOT="$(strip_cr "${MENDEL_ROOT:-/workspace/mendel}")"
+OUT="$(strip_cr "${MENDEL_OUT:-$ROOT/outputs/paper1/train}")"
+HUB_REPO="$(strip_cr "${MENDEL_HUB_REPO:-}")"
+CONFIG="$(strip_cr "${MENDEL_CONFIG:-configs/paper1.yaml}")"
+SPLIT_LIMIT="$(strip_cr "${MENDEL_SPLIT_LIMIT:-240}")"
+MENDEL_DEBUG="$(strip_cr "${MENDEL_DEBUG:-1}")"
+MENDEL_MAX_STEPS="$(strip_cr "${MENDEL_MAX_STEPS:-}")"
+MENDEL_SKIP_CYCLE="$(strip_cr "${MENDEL_SKIP_CYCLE:-1}")"
+MENDEL_SKIP_JUDGE="$(strip_cr "${MENDEL_SKIP_JUDGE:-1}")"
+HF_TOKEN="$(strip_cr "${HF_TOKEN:-}")"
+export MENDEL_HUB_REPO="$HUB_REPO"
+export MENDEL_OUT="$OUT"
+export MENDEL_CONFIG="$CONFIG"
+export HF_TOKEN
 
 cd "$ROOT"
 mkdir -p "$OUT" /workspace/job
@@ -14,7 +27,7 @@ exec > >(tee -a /workspace/job/run.log) 2>&1
 
 echo "gpu job start: $(date -u +%FT%TZ)"
 nvidia-smi
-if [[ -n "${MENDEL_HUB_REPO:-}" && -z "${HF_TOKEN:-}" ]]; then
+if [[ -n "$HUB_REPO" && -z "$HF_TOKEN" ]]; then
   echo "HF_TOKEN is required to upload results"
   exit 1
 fi
@@ -25,22 +38,44 @@ if not torch.cuda.is_available():
     raise SystemExit("image torch cannot see CUDA")
 PY
 python -m pip install -e . --no-deps
-python -m pip install "transformers>=4.51" "accelerate>=0.33" "peft>=0.12" "diffusers>=0.30" "dreamsim>=0.2" "huggingface_hub>=0.24" "datasets>=3.0" "ipywidgets>=8.1" "pyarrow>=16.0" "numpy>=1.26" "pillow>=10.0" "pyyaml>=6.0" "requests>=2.31"
+# Pin packages that still run on the image torch 2.4 CUDA build.
+python -m pip install \
+  "transformers==4.51.3" \
+  "accelerate==1.2.1" \
+  "peft==0.14.0" \
+  "diffusers==0.32.2" \
+  "dreamsim==0.2.1" \
+  "huggingface_hub==0.27.1" \
+  "datasets==3.2.0" \
+  "ipywidgets==8.1.5" \
+  "pyarrow==18.1.0" \
+  "numpy==1.26.4" \
+  "pillow==10.4.0" \
+  "pyyaml==6.0.2" \
+  "requests==2.32.3"
+python - <<'PY'
+import torch
+print("torch after install", torch.__version__, "cuda", torch.cuda.is_available(), flush=True)
+if not torch.__version__.startswith("2.4"):
+    raise SystemExit(f"refusing torch upgrade: {torch.__version__}")
+if not torch.cuda.is_available():
+    raise SystemExit("CUDA disappeared after pip install")
+PY
 
 python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
 python -m mendel prepare-pilot --config "$CONFIG"
 
 train_args=(python -m mendel train --config "$CONFIG" --out "$OUT")
-if [[ "${MENDEL_DEBUG:-1}" == "1" ]]; then
+if [[ "${MENDEL_DEBUG}" == "1" ]]; then
   train_args+=(--debug)
 fi
-if [[ -n "${MENDEL_MAX_STEPS:-}" ]]; then
+if [[ -n "${MENDEL_MAX_STEPS}" ]]; then
   train_args+=(--max-steps "$MENDEL_MAX_STEPS")
 fi
-if [[ "${MENDEL_SKIP_CYCLE:-1}" == "1" ]]; then
+if [[ "${MENDEL_SKIP_CYCLE}" == "1" ]]; then
   train_args+=(--skip-cycle)
 fi
-if [[ "${MENDEL_SKIP_JUDGE:-1}" == "1" ]]; then
+if [[ "${MENDEL_SKIP_JUDGE}" == "1" ]]; then
   train_args+=(--skip-judge)
 fi
 if [[ -n "$HUB_REPO" ]]; then

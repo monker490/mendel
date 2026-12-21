@@ -240,11 +240,12 @@ def remote_env_file(args: Any) -> str:
 
 
 def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
+    # Send raw UTF-8 so Windows does not rewrite Unix newlines as CRLF.
+    payload = None if stdin is None else stdin.replace("\r\n", "\n").encode("utf-8")
     subprocess.run(
         [*ssh_base(key, user, host, port), remote],
         check=True,
-        input=stdin,
-        text=True,
+        input=payload,
     )
 
 
@@ -274,7 +275,8 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         user,
         host,
         port,
-        "set -euo pipefail; set -a; source /workspace/job.env; set +a; "
+        "set -euo pipefail; sed -i 's/\\r$//' /workspace/job.env; "
+        "set -a; source /workspace/job.env; set +a; "
         "bash /workspace/mendel/scripts/gpu_job.sh; rm -f /workspace/job.env",
     )
 

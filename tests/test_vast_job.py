@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from types import SimpleNamespace
+
 from mendel.vast_job import (
     current_git_ref,
     gpu_ram_gb,
@@ -7,7 +9,9 @@ from mendel.vast_job import (
     offer_ok,
     parse_ssh_url,
     pick_offer,
+    remote_env_file,
     scp_base,
+    ssh_run,
 )
 
 
@@ -72,3 +76,31 @@ def test_scp_uses_uppercase_port_flag() -> None:
     assert command[0] == "scp"
     assert "-P" in command
     assert "14687" in command
+
+
+def test_remote_env_file_uses_unix_newlines(monkeypatch) -> None:
+    monkeypatch.setattr("mendel.vast_job.hf_token", lambda: "hf_test_token")
+    args = SimpleNamespace(
+        hub_repo="aryslansid/mendel-paper1",
+        debug=True,
+        max_steps=8,
+        skip_cycle=True,
+        skip_judge=True,
+        config="configs/paper1.yaml",
+    )
+    text = remote_env_file(args)
+    assert "\r" not in text
+    assert "export MENDEL_CONFIG=configs/paper1.yaml\n" in text
+
+
+def test_ssh_run_sends_unix_newlines(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, check, input):
+        captured["input"] = input
+        captured["check"] = check
+        return None
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    ssh_run(Path("id_ed25519"), "root", "127.0.0.1", "22", "cat", stdin="export A=1\r\nexport B=2\n")
+    assert captured["input"] == b"export A=1\nexport B=2\n"
