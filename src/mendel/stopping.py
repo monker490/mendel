@@ -30,6 +30,12 @@ class EarlyStopping:
         self.bad_evals = 0
         self.best_step = 0
 
+    def seed(self, *, step: int, val_reward: float) -> None:
+        """Treat the untrained validation score as the first best checkpoint."""
+        self.best_metric = float(val_reward)
+        self.best_step = int(step)
+        self.bad_evals = 0
+
     def update(
         self,
         *,

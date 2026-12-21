@@ -412,7 +412,15 @@ def train_paper1(
 
     start_metrics = trainer.evaluate(val_records)
     trainer.save(out_path / "start")
-    log_fn({"step": 0, "stop_reason": "start", **start_metrics})
+    stopper.seed(step=0, val_reward=float(start_metrics["val_reward"]))
+    log_fn(
+        {
+            "step": 0,
+            "stop_reason": "start",
+            "best_val_reward": stopper.best_metric,
+            **start_metrics,
+        }
+    )
 
     result = run_training_loop(
         train_records,

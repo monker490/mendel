@@ -19,6 +19,18 @@ def test_stops_on_english_collapse() -> None:
     assert decision.reason == "english_collapse"
 
 
+def test_start_score_is_the_initial_best() -> None:
+    stopper = EarlyStopping(patience=2, min_delta=0.01, english_floor=0.5, max_steps=20)
+    stopper.seed(step=0, val_reward=0.40)
+    worse = stopper.update(step=4, val_reward=0.30, val_english_pass=0.9)
+    stalled = stopper.update(step=8, val_reward=0.31, val_english_pass=0.9)
+    assert worse.stop is False
+    assert worse.best_metric == 0.40
+    assert stalled.stop is True
+    assert stalled.reason == "no_val_improvement"
+    assert stopper.best_step == 0
+
+
 def test_improvement_resets_patience() -> None:
     stopper = EarlyStopping(patience=2, min_delta=0.01, english_floor=0.4)
     stopper.update(step=4, val_reward=0.30, val_english_pass=0.8)

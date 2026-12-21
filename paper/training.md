@@ -26,6 +26,7 @@ Supervised caption training would show the model a museum caption and ask it to 
 3. Cap validation to `val_limit` images. The pilot uses 4.
 4. Load the policy, and unless skipped, the CycleCap reconstructor and the judge.
 5. Open a fresh `outputs/paper1/train/metrics.jsonl`.
+6. Score the validation images once with the untrained policy, save `start/`, and treat that validation reward as the first best score.
 
 If `max_steps` is unset, the run uses `epochs * number of train images`. The pilot train set has 16 images, so one epoch is 16 steps unless early stopping fires first.
 
@@ -139,11 +140,11 @@ The frozen judge and Stable Diffusion 3 do not receive gradients. Only the polic
 
 ### 6. Log the step
 
-The trainer appends one JSON line to `metrics.jsonl` and prints it. The line includes step, object id, train reward, loss, the 8 captions, the 8 advantages, and seconds. A short preview of the first caption is printed under that line.
+The trainer appends one JSON line to `metrics.jsonl` and prints it. The line includes step, object id, train reward, loss, the 8 captions, the 8 advantages, and seconds. A short preview of the highest-advantage caption is printed under that line.
 
 ## Validation, every 4 steps
 
-After steps 4, 8, 12, and so on, and also on the last allowed step, the trainer scores the validation images.
+Before step 1, the trainer scores the validation images with the untrained policy and writes those captions to the step 0 metrics line. After steps 4, 8, 12, and so on, and also on the last allowed step, the trainer scores the validation images again.
 
 For each validation image it writes one greedy caption, scores that caption with the same English, cycle, and precision rules, and records:
 
@@ -152,7 +153,7 @@ For each validation image it writes one greedy caption, scores that caption with
 
 Validation does not update weights. It only decides whether to keep going and which checkpoint is best.
 
-The run saves `last/` on every validation check. It saves `best/` when the current validation reward equals the best validation reward so far.
+The run saves `start/` before training, `last/` on every validation check, and `best/` when the current validation reward equals the best validation reward so far. The untrained start score is the first best, so a later checkpoint is kept only if it beats that start score.
 
 ## Stopping
 
@@ -162,7 +163,7 @@ The job stops when any of these happens:
 2. Validation reward fails to beat the best value by at least `0.005` for 3 validation checks in a row. Reason: `no_val_improvement`.
 3. The step count reaches `max_steps`. Reason: `max_steps`.
 
-A first validation score always counts as an improvement, because there is no previous best yet.
+The start validation score is the previous best. A later validation score has to beat that start score by at least `0.005` to become the new best.
 
 Training reward can rise while validation reward stalls. The run still stops. Training reward is not a paper result.
 

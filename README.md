@@ -71,4 +71,4 @@ The remote machine clones the current git branch, unless `--ref` is set. Hugging
 
 ## Current status
 
-The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. GPU training has not started. No journal numbers are claimed yet.
+The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. A short Vast smoke run finished, and this branch gates mixed-script captions and image-refusal replies. The full CycleCap and judge run has not been done. No journal numbers are claimed yet.
