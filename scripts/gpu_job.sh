@@ -38,21 +38,27 @@ if not torch.cuda.is_available():
     raise SystemExit("image torch cannot see CUDA")
 PY
 python -m pip install -e . --no-deps
-# Pin packages that still run on the image torch 2.4 CUDA build.
-python -m pip install \
-  "transformers==4.51.3" \
-  "accelerate==1.2.1" \
-  "peft==0.14.0" \
-  "diffusers==0.32.2" \
-  "dreamsim==0.2.1" \
-  "huggingface_hub==0.30.2" \
-  "datasets==3.2.0" \
-  "ipywidgets==8.1.5" \
-  "pyarrow==18.1.0" \
-  "numpy==1.26.4" \
-  "pillow==10.4.0" \
-  "pyyaml==6.0.2" \
+# Keep the image CUDA torch. Newer wheels pull torch 2.16, which this driver cannot run.
+CONSTRAINTS="$(mktemp)"
+printf 'torch==2.4.0\ntorchvision==0.19.0\n' > "$CONSTRAINTS"
+pkgs=(
+  "transformers==4.51.3"
+  "accelerate==1.2.1"
+  "peft==0.14.0"
+  "huggingface_hub==0.30.2"
+  "datasets==3.2.0"
+  "ipywidgets==8.1.5"
+  "pyarrow==18.1.0"
+  "numpy==1.26.4"
+  "pillow==10.4.0"
+  "pyyaml==6.0.2"
   "requests==2.32.3"
+)
+if [[ "${MENDEL_SKIP_CYCLE}" != "1" ]]; then
+  pkgs+=("diffusers==0.32.2" "dreamsim==0.2.1")
+fi
+python -m pip install -c "$CONSTRAINTS" "${pkgs[@]}"
+rm -f "$CONSTRAINTS"
 python - <<'PY'
 import torch
 print("torch after install", torch.__version__, "cuda", torch.cuda.is_available(), flush=True)
