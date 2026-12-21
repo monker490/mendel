@@ -96,7 +96,16 @@ class JudgeScorer:
         from PIL import Image
 
         if not isinstance(image, Image.Image):
-            image = Image.open(image).convert("RGB")
+            from pathlib import Path
+
+            from mendel.data import load_rgb
+
+            image = load_rgb(Path(image))
+        else:
+            from mendel.data import MAX_IMAGE_SIDE
+
+            image = image.copy()
+            image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
         cache_key = (image_cache_key(image), caption)
         if cache_key in self._cache:
             return self._cache[cache_key]

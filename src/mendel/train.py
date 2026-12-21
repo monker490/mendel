@@ -9,6 +9,7 @@ from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
 from mendel.english import heuristic_english_score
+from mendel.generate import latin_logits_processor
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
 from mendel.policy_loss import grpo_clip_loss, weighted_reward
@@ -81,6 +82,7 @@ class PolicyTrainer:
             min_pixels=256 * 28 * 28,
             max_pixels=1280 * 28 * 28,
         )
+        self._latin_processor = latin_logits_processor(self.processor.tokenizer)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
         if hasattr(base, "gradient_checkpointing_enable"):
@@ -134,6 +136,7 @@ class PolicyTrainer:
                     max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
                     do_sample=True,
                     temperature=float(self.grpo_cfg.get("temperature", 0.9)),
+                    logits_processor=self._latin_processor,
                 )
                 text = self.processor.decode(output_ids[0][prompt_len:], skip_special_tokens=True)
                 captions.append(text.strip())
@@ -153,6 +156,7 @@ class PolicyTrainer:
             output_ids = self.model.generate(
                 **inputs,
                 max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                logits_processor=self._latin_processor,
             )
         prompt_len = inputs["input_ids"].shape[1]
         return self.processor.decode(
@@ -366,8 +370,12 @@ def train_paper1(
         printable = {key: row[key] for key in row if key not in {"captions", "advantages"}}
         print(json.dumps(printable), flush=True)
         captions = row.get("captions") or []
+        advantages = row.get("advantages") or []
         if captions:
-            preview = str(captions[0]).replace("\n", " ")[:160]
+            best_index = 0
+            if advantages and len(advantages) == len(captions):
+                best_index = max(range(len(captions)), key=lambda i: float(advantages[i]))
+            preview = str(captions[best_index]).replace("\n", " ")[:160]
             print(f"  caption: {preview}", flush=True)
         if "val_reward" in row:
             trainer.save(out_path / "last")

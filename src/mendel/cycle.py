@@ -63,6 +63,13 @@ class CycleScorer:
 
     def __call__(self, image: Any, caption: str) -> float:
         if not isinstance(image, Image.Image):
-            image = Image.open(image).convert("RGB")
+            from mendel.data import load_rgb
+
+            image = load_rgb(Path(image))
+        else:
+            from mendel.data import MAX_IMAGE_SIDE
+
+            image = image.copy()
+            image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
         reconstructed = self.reconstruct(caption)
         return self.similarity(image, reconstructed)

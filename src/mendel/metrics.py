@@ -3,7 +3,7 @@ from __future__ import annotations
 from statistics import mean
 from typing import Any
 
-from mendel.english import heuristic_english_score, tokenize
+from mendel.english import contains_non_english_script, heuristic_english_score, is_image_refusal, tokenize
 
 
 def score_caption_row(
@@ -15,6 +15,8 @@ def score_caption_row(
 ) -> dict[str, Any]:
     caption = str(row.get("caption") or "")
     english = heuristic_english_score(caption, min_words=min_words, max_words=max_words)
+    if contains_non_english_script(caption) or is_image_refusal(caption):
+        english = 0.0
     return {
         "object_id": row.get("object_id"),
         "caption": caption,

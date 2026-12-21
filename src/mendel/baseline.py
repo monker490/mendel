@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from mendel.data import load_rgb, read_jsonl, write_jsonl
+from mendel.generate import latin_logits_processor
 
 
 def require_train_stack() -> None:
@@ -30,7 +31,11 @@ def generate_caption(model: Any, processor: Any, image_path: str, prompt: str, d
     ]
     text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     inputs = processor(text=[text], images=[image], return_tensors="pt").to(device)
-    output_ids = model.generate(**inputs, max_new_tokens=220)
+    output_ids = model.generate(
+        **inputs,
+        max_new_tokens=220,
+        logits_processor=latin_logits_processor(processor.tokenizer),
+    )
     trimmed = output_ids[:, inputs["input_ids"].shape[1] :]
     return processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
 

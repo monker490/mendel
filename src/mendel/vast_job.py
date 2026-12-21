@@ -329,13 +329,18 @@ def copy_results(
 
 def destroy_instance(instance_id: int) -> None:
     print(f"destroying instance {instance_id}", flush=True)
-    run_vast(["destroy", "instance", str(instance_id), "-y"], raw=False)
+    try:
+        run_vast(["destroy", "instance", str(instance_id), "-y"], raw=False)
+    except RuntimeError as exc:
+        if "not found" not in str(exc).lower():
+            raise
 
 
 def run_vast_train(args: Any) -> dict[str, Any]:
     if not args.ref:
         args.ref = current_git_ref()
-    min_gpu_ram = 48.0 if not args.debug else 24.0
+    needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
+    min_gpu_ram = 48.0 if needs_large_gpu else 24.0
     min_disk = 100.0 if not args.skip_cycle else 80.0
     offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
