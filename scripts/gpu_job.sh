@@ -18,8 +18,14 @@ if [[ -n "${MENDEL_HUB_REPO:-}" && -z "${HF_TOKEN:-}" ]]; then
   echo "HF_TOKEN is required to upload results"
   exit 1
 fi
-python -m pip install -U pip
-python -m pip install -e ".[train,data]"
+python - <<'PY'
+import torch
+print("torch", torch.__version__, "cuda", torch.cuda.is_available(), flush=True)
+if not torch.cuda.is_available():
+    raise SystemExit("image torch cannot see CUDA")
+PY
+python -m pip install -e . --no-deps
+python -m pip install "transformers>=4.51" "accelerate>=0.33" "peft>=0.12" "diffusers>=0.30" "dreamsim>=0.2" "huggingface_hub>=0.24" "datasets>=3.0" "ipywidgets>=8.1" "pyarrow>=16.0" "numpy>=1.26" "pillow>=10.0" "pyyaml>=6.0" "requests>=2.31"
 
 python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
 python -m mendel prepare-pilot --config "$CONFIG"

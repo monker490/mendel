@@ -1,4 +1,14 @@
-from mendel.vast_job import current_git_ref, gpu_ram_gb, instance_status, offer_ok, parse_ssh_url, pick_offer
+from pathlib import Path
+
+from mendel.vast_job import (
+    current_git_ref,
+    gpu_ram_gb,
+    instance_status,
+    offer_ok,
+    parse_ssh_url,
+    pick_offer,
+    scp_base,
+)
 
 
 def test_gpu_ram_accepts_gb_or_mb() -> None:
@@ -55,3 +65,10 @@ def test_current_git_ref_is_a_branch_name() -> None:
     ref = current_git_ref()
     assert ref
     assert ref != "HEAD"
+
+
+def test_scp_uses_uppercase_port_flag() -> None:
+    command = scp_base(Path("id_ed25519"), "14687")
+    assert command[0] == "scp"
+    assert "-P" in command
+    assert "14687" in command
