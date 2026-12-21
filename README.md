@@ -17,6 +17,8 @@ Protocol: [`paper/protocol.md`](paper/protocol.md). Manuscript skeleton: [`paper
 
 Start with [`notebooks/01_met_ingest.ipynb`](notebooks/01_met_ingest.ipynb). It shows how a Met photograph becomes a model input: image plus `Describe what you see.`
 
+Then open [`notebooks/02_paper1_train.ipynb`](notebooks/02_paper1_train.ipynb). It runs the training scripts and prints progress.
+
 ## Setup
 
 ```bash
