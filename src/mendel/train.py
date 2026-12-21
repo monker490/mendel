@@ -1,10 +1,288 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 from mendel.baseline import require_train_stack
+from mendel.config import load_config
+from mendel.cycle import CycleScorer
+from mendel.data import load_rgb, read_jsonl
+from mendel.english import heuristic_english_score
+from mendel.judge import JudgeScorer
+from mendel.loop import run_training_loop
+from mendel.policy_loss import grpo_clip_loss, weighted_reward
+from mendel.rewards import RewardConfig, ScoredCaption, score_group
+from mendel.stopping import EarlyStopping
 
 
-def train_paper1() -> None:
-    """Paper 1 GRPO entry point. Full training runs on a GPU node."""
+def reward_config_from_yaml(cfg: dict[str, Any]) -> RewardConfig:
+    reward = cfg["reward"]
+    return RewardConfig(
+        english_gate=float(reward["english_gate"]),
+        min_words=int(reward["min_words"]),
+        max_words=int(reward["max_words"]),
+        length_ratio_low=float(reward["length_ratio_low"]),
+        length_ratio_high=float(reward["length_ratio_high"]),
+        weights=dict(reward["weights"]),
+    )
+
+
+def mean_group_reward(scored: list[ScoredCaption], weights: dict[str, float]) -> float:
+    if not scored:
+        return 0.0
+    values = [
+        weighted_reward(item.english, item.cycle, item.precision, weights) for item in scored
+    ]
+    return float(sum(values) / len(values))
+
+
+def _messages(image: Any, prompt: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "image": image},
+                {"type": "text", "text": prompt},
+            ],
+        }
+    ]
+
+
+class PolicyTrainer:
+    def __init__(
+        self,
+        *,
+        model_name: str,
+        reward_cfg: RewardConfig,
+        grpo_cfg: dict[str, Any],
+        device: str,
+        cycle_fn: Any = None,
+        judge: JudgeScorer | None = None,
+        skip_cycle: bool = False,
+        skip_judge: bool = False,
+    ) -> None:
+        require_train_stack()
+        import torch
+        from peft import LoraConfig, get_peft_model
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        self.reward_cfg = reward_cfg
+        self.grpo_cfg = grpo_cfg
+        self.device = device
+        self.cycle_fn = cycle_fn
+        self.judge = judge
+        self.skip_cycle = skip_cycle
+        self.skip_judge = skip_judge
+        self._image_path: str | None = None
+        self._image = None
+        self.processor = AutoProcessor.from_pretrained(model_name)
+        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+        base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
+        lora = LoraConfig(
+            task_type="CAUSAL_LM",
+            r=int(grpo_cfg["lora_rank"]),
+            lora_alpha=int(grpo_cfg["lora_rank"]) * 2,
+            lora_dropout=float(grpo_cfg["lora_dropout"]),
+            target_modules=["q_proj", "v_proj"],
+        )
+        self.model = get_peft_model(base, lora).to(device)
+        self.optimizer = torch.optim.AdamW(
+            (param for param in self.model.parameters() if param.requires_grad),
+            lr=float(grpo_cfg["learning_rate"]),
+        )
+
+    def _prompt_text(self, image: Any, prompt: str) -> str:
+        return self.processor.apply_chat_template(
+            _messages(image, prompt),
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+
+    def _load_image(self, record: dict[str, Any]) -> Any:
+        path = str(record["image_path"])
+        if self._image_path != path or self._image is None:
+            self._image = load_rgb(Path(path))
+            self._image_path = path
+        return self._image
+
+    def sample_group(self, record: dict[str, Any]) -> list[str]:
+        import torch
+
+        image = self._load_image(record)
+        prompt_text = self._prompt_text(image, record["prompt"])
+        inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
+            self.device
+        )
+        n = int(self.grpo_cfg["num_generations"])
+        self.model.eval()
+        with torch.no_grad():
+            output_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                do_sample=True,
+                temperature=float(self.grpo_cfg.get("temperature", 0.9)),
+                num_return_sequences=n,
+            )
+        prompt_len = inputs["input_ids"].shape[1]
+        captions = []
+        for row in output_ids:
+            text = self.processor.decode(row[prompt_len:], skip_special_tokens=True)
+            captions.append(text.strip())
+        return captions
+
+    def greedy_caption(self, record: dict[str, Any]) -> str:
+        import torch
+
+        image = self._load_image(record)
+        prompt_text = self._prompt_text(image, record["prompt"])
+        inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
+            self.device
+        )
+        self.model.eval()
+        with torch.no_grad():
+            output_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+            )
+        prompt_len = inputs["input_ids"].shape[1]
+        return self.processor.decode(
+            output_ids[0, prompt_len:], skip_special_tokens=True
+        ).strip()
+
+    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
+        import torch
+
+        image = self._load_image(record)
+        prompt_text = self._prompt_text(image, record["prompt"])
+        prompt_inputs = self.processor(
+            text=[prompt_text], images=[image], return_tensors="pt"
+        )
+        prompt_len = int(prompt_inputs["input_ids"].shape[1])
+        texts = [prompt_text + caption for caption in captions]
+        inputs = self.processor(
+            text=texts,
+            images=[image] * len(captions),
+            return_tensors="pt",
+            padding=True,
+        ).to(self.device)
+        outputs = self.model(**inputs)
+        logits = outputs.logits[:, :-1, :]
+        labels = inputs["input_ids"][:, 1:]
+        logprobs = torch.log_softmax(logits, dim=-1)
+        token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+        mask = torch.zeros_like(token_logprobs)
+        start = max(prompt_len - 1, 0)
+        mask[:, start:] = 1
+        if "attention_mask" in inputs:
+            mask = mask * inputs["attention_mask"][:, 1:]
+        denom = mask.sum(dim=-1).clamp_min(1.0)
+        return (token_logprobs * mask).sum(dim=-1) / denom
+
+    def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
+        return self.completion_logprobs(record, [caption])[0]
+
+    def score(self, record: dict[str, Any], captions: list[str]) -> tuple[list[ScoredCaption], list[float], float]:
+        image = self._load_image(record)
+
+        def english_fn(text: str) -> float:
+            if self.judge is not None and not self.skip_judge:
+                return self.judge.english(image, text)
+            return heuristic_english_score(
+                text,
+                min_words=self.reward_cfg.min_words,
+                max_words=self.reward_cfg.max_words,
+            )
+
+        def cycle_fn(img: Any, text: str) -> float:
+            if self.skip_cycle or self.cycle_fn is None:
+                return 0.0
+            return float(self.cycle_fn(img, text))
+
+        def precision_fn(img: Any, text: str) -> float:
+            if self.skip_judge or self.judge is None:
+                return 0.0
+            return float(self.judge.precision(img, text))
+
+        scored, advantages = score_group(
+            image,
+            captions,
+            config=self.reward_cfg,
+            english_fn=english_fn,
+            cycle_fn=cycle_fn,
+            precision_fn=precision_fn,
+        )
+        return scored, advantages, mean_group_reward(scored, self.reward_cfg.weights)
+
+    def update(self, record: dict[str, Any], captions: list[str], advantages: list[float]) -> dict[str, float]:
+        import torch
+
+        kl_beta = float(self.grpo_cfg.get("kl_beta", 0.0))
+        if kl_beta:
+            raise RuntimeError(
+                "kl_beta is set, but this trainer has no frozen reference model yet. Use kl_beta: 0.0."
+            )
+
+        # Dropout must stay off for both old and new logprobs, or the GRPO ratio is noise.
+        self.model.eval()
+        with torch.no_grad():
+            old = self.completion_logprobs(record, captions).detach()
+        new = self.completion_logprobs(record, captions)
+        adv = torch.tensor(advantages, device=new.device, dtype=new.dtype)
+        ratio = torch.exp(new - old)
+        clip_eps = float(self.grpo_cfg["clip_eps"])
+        unclipped = ratio * adv
+        clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv
+        loss = -torch.minimum(unclipped, clipped).mean()
+
+        self.optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        self.optimizer.step()
+
+        stats = grpo_clip_loss(
+            [float(value) for value in new.detach().cpu()],
+            [float(value) for value in old.cpu()],
+            advantages,
+            clip_eps=clip_eps,
+            kl_beta=0.0,
+        )
+        stats["loss"] = float(loss.detach().cpu())
+        return stats
+
+    def evaluate(self, records: list[dict[str, Any]]) -> dict[str, float]:
+        if not records:
+            return {"val_reward": 0.0, "val_english_pass": 0.0}
+        rewards = []
+        passes = []
+        for record in records:
+            caption = self.greedy_caption(record)
+            scored, _, group_reward = self.score(record, [caption])
+            rewards.append(group_reward)
+            passes.append(0.0 if scored[0].gated else 1.0)
+        return {
+            "val_reward": float(sum(rewards) / len(rewards)),
+            "val_english_pass": float(sum(passes) / len(passes)),
+        }
+
+    def save(self, out_dir: Path) -> None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self.model.save_pretrained(out_dir)
+        self.processor.save_pretrained(out_dir)
+
+
+def train_paper1(
+    *,
+    config_path: str = "configs/paper1.yaml",
+    train_manifest: str = "data/paper1/manifests/train.jsonl",
+    val_manifest: str = "data/paper1/manifests/val.jsonl",
+    out_dir: str = "outputs/paper1/train",
+    debug: bool = False,
+    max_steps: int | None = None,
+    skip_cycle: bool = False,
+    skip_judge: bool = False,
+    push_to_hub: str | None = None,
+) -> dict[str, Any]:
+    """Paper 1 GRPO loop. Runs on a CUDA GPU and writes checkpoints plus metrics."""
     require_train_stack()
     import torch
 
@@ -12,6 +290,105 @@ def train_paper1() -> None:
         raise RuntimeError(
             "Paper 1 GRPO needs a CUDA GPU for rollouts, CycleCap reconstruction, and judge scoring."
         )
-    raise NotImplementedError(
-        "GPU training loop is the next Paper 1 implementation step after the pilot manifests exist."
+
+    cfg = load_config(config_path)
+    reward_cfg = reward_config_from_yaml(cfg)
+    grpo_cfg = dict(cfg["grpo"])
+    model_name = cfg["debug_policy_model"] if debug else cfg["policy_model"]
+    device = "cuda"
+
+    train_path = Path(train_manifest)
+    val_path = Path(val_manifest)
+    if not train_path.exists():
+        raise RuntimeError(f"missing training manifest: {train_path}")
+    if not val_path.exists():
+        raise RuntimeError(f"missing validation manifest: {val_path}")
+
+    train_records = read_jsonl(train_path)
+    val_records = read_jsonl(val_path)
+    if not train_records:
+        raise RuntimeError(f"no training records in {train_manifest}")
+    val_limit = grpo_cfg.get("val_limit")
+    if debug and not val_limit:
+        val_limit = 4
+    if val_limit:
+        val_records = val_records[: int(val_limit)]
+    if not val_records:
+        raise RuntimeError(f"no validation records in {val_manifest}")
+
+    steps = max_steps or int(grpo_cfg.get("max_steps") or (int(grpo_cfg["epochs"]) * len(train_records)))
+    eval_every = int(grpo_cfg.get("eval_every", 4))
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    metrics_path = out_path / "metrics.jsonl"
+    if metrics_path.exists():
+        metrics_path.unlink()
+
+    cycle = None if skip_cycle else CycleScorer(str(cfg["text_to_image_model"]), device=device, seed=int(cfg["seed"]))
+    judge = None if skip_judge else JudgeScorer(str(cfg["judge_model"]), device=device)
+    trainer = PolicyTrainer(
+        model_name=str(model_name),
+        reward_cfg=reward_cfg,
+        grpo_cfg=grpo_cfg,
+        device=device,
+        cycle_fn=cycle,
+        judge=judge,
+        skip_cycle=skip_cycle,
+        skip_judge=skip_judge,
     )
+    stopper = EarlyStopping(
+        patience=int(grpo_cfg.get("patience", 3)),
+        min_delta=float(grpo_cfg.get("min_delta", 0.005)),
+        english_floor=float(grpo_cfg.get("stop_english_floor", 0.5)),
+        max_steps=steps,
+    )
+
+    def log_fn(row: dict[str, Any]) -> None:
+        with metrics_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=True) + "\n")
+        printable = {key: row[key] for key in row if key not in {"captions", "advantages"}}
+        print(json.dumps(printable), flush=True)
+        captions = row.get("captions") or []
+        if captions:
+            preview = str(captions[0]).replace("\n", " ")[:160]
+            print(f"  caption: {preview}", flush=True)
+        if "val_reward" in row:
+            trainer.save(out_path / "last")
+            if row.get("best_val_reward") == row.get("val_reward"):
+                trainer.save(out_path / "best")
+
+    result = run_training_loop(
+        train_records,
+        val_records,
+        sample_fn=trainer.sample_group,
+        score_fn=trainer.score,
+        update_fn=trainer.update,
+        eval_fn=trainer.evaluate,
+        stopper=stopper,
+        max_steps=steps,
+        eval_every=eval_every,
+        log_fn=log_fn,
+    )
+    trainer.save(out_path / "final")
+    summary = {
+        "model": model_name,
+        "steps": result["steps"],
+        "stop_reason": result["stop_reason"],
+        "best_val_reward": result["best_val_reward"],
+        "best_step": result["best_step"],
+        "skip_cycle": skip_cycle,
+        "skip_judge": skip_judge,
+    }
+    (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    if push_to_hub:
+        from huggingface_hub import HfApi
+
+        api = HfApi()
+        api.create_repo(push_to_hub, exist_ok=True, private=True)
+        api.upload_folder(folder_path=str(out_path / "best"), repo_id=push_to_hub)
+        summary["hub_repo"] = push_to_hub
+        (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    print(json.dumps(summary, indent=2))
+    return summary

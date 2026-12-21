@@ -29,6 +29,8 @@ A local pilot may download a small subset of those images. The full Paper 1 run 
 
 ## Method
 
+Training details: [`training.md`](training.md).
+
 For each image, sample 8 descriptions.
 
 1. English score: clarity, fluency, and coherence. If the score is below the gate, cycle and precision rewards are zero.
@@ -52,6 +54,20 @@ Debug: `Qwen/Qwen2.5-VL-3B-Instruct`.
 4. English + reconstruction, no precision
 5. Full hybrid
 6. Hybrid with vanilla GRPO instead of decoupled normalization
+
+## Training objective and stopping
+
+This is not supervised caption training. There is no museum caption to copy, so there is no cross-entropy target.
+
+The update is GRPO. For each image the policy writes a group of descriptions. Each description gets English, cycle, and precision scores. Those scores become group advantages. The loss raises the probability of descriptions with positive advantage and lowers the probability of descriptions with negative advantage, with clipping so one step cannot move too far.
+
+Stop when any of these happens:
+
+1. Validation reward does not improve by `min_delta` for `patience` evaluations.
+2. Validation English pass rate falls below `stop_english_floor`.
+3. `max_steps` is reached.
+
+Training reward alone is not a result. After the loop stops, keep the best validation checkpoint and run the held-out tests.
 
 ## Evaluation
 

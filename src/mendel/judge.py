@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -49,3 +50,86 @@ def precision_score(parsed: dict[str, Any]) -> float:
         return 0.0
     verified = sum(1 for item in assertions if item.get("is_verified") is True)
     return verified / len(assertions)
+
+
+def image_cache_key(image: Any) -> str:
+    """Stable judge-cache key. `id(image)` is unsafe after the image is freed."""
+    from PIL import Image
+
+    if isinstance(image, Image.Image):
+        digest = hashlib.sha1(image.tobytes()).hexdigest()
+        return f"{image.size[0]}x{image.size[1]}:{digest}"
+    return str(image)
+
+
+class JudgeScorer:
+    """Frozen VLM judge for English quality and pointable precision."""
+
+    def __init__(self, model_name: str, device: str = "cuda") -> None:
+        self.model_name = model_name
+        self.device = device
+        self._model = None
+        self._processor = None
+        self._cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _load(self) -> None:
+        if self._model is not None:
+            return
+        import torch
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        self._processor = AutoProcessor.from_pretrained(self.model_name)
+        dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
+        self._model = AutoModelForImageTextToText.from_pretrained(
+            self.model_name,
+            torch_dtype=dtype,
+        ).to(self.device)
+        self._model.eval()
+
+    def judge(self, image: Any, caption: str) -> dict[str, Any]:
+        self._load()
+        import torch
+        from PIL import Image
+
+        if not isinstance(image, Image.Image):
+            image = Image.open(image).convert("RGB")
+        cache_key = (image_cache_key(image), caption)
+        if cache_key in self._cache:
+            return self._cache[cache_key]
+        prompt = PRECISION_PROMPT.format(caption=caption)
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ]
+        text = self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self._processor(text=[text], images=[image], return_tensors="pt").to(
+            self.device
+        )
+        with torch.no_grad():
+            output_ids = self._model.generate(**inputs, max_new_tokens=400)
+        trimmed = output_ids[:, inputs["input_ids"].shape[1] :]
+        payload = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        try:
+            parsed = parse_judge_json(payload)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            parsed = {
+                "atomic_assertions": [],
+                "clarity_score": 1,
+                "fluency_score": 1,
+                "coherency_score": 1,
+            }
+        self._cache[cache_key] = parsed
+        return parsed
+
+    def english(self, image: Any, caption: str) -> float:
+        return linguistic_score(self.judge(image, caption))
+
+    def precision(self, image: Any, caption: str) -> float:
+        return precision_score(self.judge(image, caption))

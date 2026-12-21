@@ -103,8 +103,27 @@ def baseline(argv: list[str] | None = None) -> None:
 
 def train(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Start Paper 1 GRPO training.")
-    parser.parse_args(argv)
-    train_paper1()
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--train-manifest", default="data/paper1/manifests/train.jsonl")
+    parser.add_argument("--val-manifest", default="data/paper1/manifests/val.jsonl")
+    parser.add_argument("--out", default="outputs/paper1/train")
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--skip-cycle", action="store_true")
+    parser.add_argument("--skip-judge", action="store_true")
+    parser.add_argument("--push-to-hub", default=None)
+    args = parser.parse_args(argv)
+    train_paper1(
+        config_path=args.config,
+        train_manifest=args.train_manifest,
+        val_manifest=args.val_manifest,
+        out_dir=args.out,
+        debug=args.debug,
+        max_steps=args.max_steps,
+        skip_cycle=args.skip_cycle,
+        skip_judge=args.skip_judge,
+        push_to_hub=args.push_to_hub,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

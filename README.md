@@ -11,11 +11,13 @@ The model sees an artwork and the prompt `Describe what you see.` It is trained 
 3. BalCapRL precision: keep claims that are pointable and visible.
 4. Decoupled group normalization so one reward cannot hide the others.
 
-Protocol: [`paper/protocol.md`](paper/protocol.md). Manuscript skeleton: [`paper/paper1.md`](paper/paper1.md).
+Protocol: [`paper/protocol.md`](paper/protocol.md). Training methodology: [`paper/training.md`](paper/training.md). Manuscript skeleton: [`paper/paper1.md`](paper/paper1.md).
 
 ## Notebook
 
 Start with [`notebooks/01_met_ingest.ipynb`](notebooks/01_met_ingest.ipynb). It shows how a Met photograph becomes a model input: image plus `Describe what you see.`
+
+Then open [`notebooks/02_paper1_train.ipynb`](notebooks/02_paper1_train.ipynb). It runs the training scripts and prints progress.
 
 ## Setup
 
@@ -39,6 +41,16 @@ python -m mendel prepare-pilot --config configs/paper1.yaml
 
 Training, CycleCap reconstruction, and the zero-shot VLM baseline need a GPU and `pip install -e .[train]`.
 
+## Training loop
+
+GRPO samples descriptions, scores them, and updates LoRA weights from group advantages. The recipe is in [`paper/training.md`](paper/training.md).
+
+```bash
+python -m mendel train --config configs/paper1.yaml --debug --max-steps 8
+```
+
+The job writes `outputs/paper1/train/metrics.jsonl`, `best/`, `last/`, and `final/`. It stops on stalled validation reward, English collapse, or `max_steps`. Copy those folders off the GPU machine before destroying the instance. `--push-to-hub monker490/mendel-paper1` uploads the best checkpoint.
+
 ## Current status
 
-The Paper 1 data path, English evaluation, reward math, and tests run locally. No journal numbers are claimed yet.
+The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. GPU training has not started. No journal numbers are claimed yet.
