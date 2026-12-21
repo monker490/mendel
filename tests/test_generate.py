@@ -1,4 +1,4 @@
-from mendel.generate import banned_non_latin_token_ids, with_eos
+from mendel.generate import banned_non_latin_token_ids, trim_completion_ids, with_eos
 
 
 class FakeTokenizer:
@@ -29,3 +29,9 @@ def test_with_eos_appends_missing_end_token() -> None:
     assert with_eos([4, 5], 2) == [4, 5, 2]
     assert with_eos([4, 5, 2], 2) == [4, 5, 2]
     assert with_eos([], 2) == [2]
+
+
+def test_trim_completion_ids_stops_at_eos_and_pad() -> None:
+    assert trim_completion_ids([4, 5, 2, 0, 0], eos_id=2, pad_id=0) == [4, 5, 2]
+    assert trim_completion_ids([4, 5, 0, 0], eos_id=2, pad_id=0) == [4, 5]
+    assert trim_completion_ids([4, 5], eos_id=2, pad_id=0) == [4, 5]

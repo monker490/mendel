@@ -15,6 +15,24 @@ def with_eos(token_ids: list[int], eos_id: int | None) -> list[int]:
     return ids
 
 
+def trim_completion_ids(
+    token_ids: list[int],
+    *,
+    eos_id: int | None = None,
+    pad_id: int | None = None,
+) -> list[int]:
+    """Keep generated tokens through the first end token and drop later padding."""
+    trimmed: list[int] = []
+    for token_id in token_ids:
+        value = int(token_id)
+        if pad_id is not None and value == int(pad_id):
+            break
+        trimmed.append(value)
+        if eos_id is not None and value == int(eos_id):
+            break
+    return trimmed
+
+
 def _token_piece(tokenizer: Any, token_id: int) -> str:
     convert = getattr(tokenizer, "convert_ids_to_tokens", None)
     to_string = getattr(tokenizer, "convert_tokens_to_string", None)

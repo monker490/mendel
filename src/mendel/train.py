@@ -9,7 +9,7 @@ from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
 from mendel.english import caption_is_usable, heuristic_english_score
-from mendel.generate import SEQUENCE_KEYS, latin_logits_processor, with_eos
+from mendel.generate import SEQUENCE_KEYS, latin_logits_processor, trim_completion_ids, with_eos
 from mendel.hub import require_training_models
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
@@ -78,7 +78,8 @@ class PolicyTrainer:
         self.skip_judge = skip_judge
         self._image_path: str | None = None
         self._image = None
-        self._completion_ids: dict[str, list[int]] = {}
+        self._sampled_captions: list[str] = []
+        self._sampled_ids: list[list[int]] = []
         self.processor = AutoProcessor.from_pretrained(
             model_name,
             min_pixels=256 * 28 * 28,
@@ -130,7 +131,9 @@ class PolicyTrainer:
         self.model.eval()
         prompt_len = inputs["input_ids"].shape[1]
         captions = []
-        self._completion_ids = {}
+        self._sampled_captions = []
+        self._sampled_ids = []
+        tokenizer = self.processor.tokenizer
         # One caption at a time so a 24 GB GPU can hold the vision activations.
         with torch.no_grad():
             for _ in range(n):
@@ -145,16 +148,19 @@ class PolicyTrainer:
                         temperature=float(self.grpo_cfg.get("temperature", 0.9)),
                         logits_processor=self._latin_processor,
                     )
-                    completion_ids = [
-                        int(token_id) for token_id in output_ids[0, prompt_len:].tolist()
-                    ]
+                    completion_ids = trim_completion_ids(
+                        [int(token_id) for token_id in output_ids[0, prompt_len:].tolist()],
+                        eos_id=tokenizer.eos_token_id,
+                        pad_id=tokenizer.pad_token_id,
+                    )
                     text = self.processor.decode(
                         output_ids[0][prompt_len:], skip_special_tokens=True
                     ).strip()
                     if caption_is_usable(text):
                         break
                 captions.append(text)
-                self._completion_ids[text] = completion_ids
+                self._sampled_captions.append(text)
+                self._sampled_ids.append(completion_ids)
         torch.cuda.empty_cache()
         return captions
 
@@ -178,15 +184,25 @@ class PolicyTrainer:
             output_ids[0, prompt_len:], skip_special_tokens=True
         ).strip()
 
-    def _caption_token_ids(self, caption: str) -> list[int]:
-        cached = self._completion_ids.get(caption)
-        if cached:
-            return list(cached)
+    def _caption_token_ids(self, caption: str, index: int | None = None) -> list[int]:
+        if (
+            index is not None
+            and 0 <= index < len(self._sampled_ids)
+            and index < len(self._sampled_captions)
+            and self._sampled_captions[index] == caption
+            and self._sampled_ids[index]
+        ):
+            return list(self._sampled_ids[index])
         tokenizer = self.processor.tokenizer
         encoded = tokenizer(caption, add_special_tokens=False)["input_ids"]
         return with_eos(list(encoded), tokenizer.eos_token_id)
 
-    def _inputs_with_caption(self, record: dict[str, Any], caption: str) -> tuple[Any, int]:
+    def _inputs_with_caption(
+        self,
+        record: dict[str, Any],
+        caption: str,
+        index: int | None = None,
+    ) -> tuple[Any, int]:
         import torch
 
         image = self._load_image(record)
@@ -196,7 +212,7 @@ class PolicyTrainer:
         )
         prompt_len = int(prompt_inputs["input_ids"].shape[1])
         extra = torch.tensor(
-            [self._caption_token_ids(caption)],
+            [self._caption_token_ids(caption, index=index)],
             dtype=prompt_inputs["input_ids"].dtype,
         )
         inputs = dict(prompt_inputs)
@@ -219,8 +235,13 @@ class PolicyTrainer:
 
         values = []
         # Score one caption at a time. A batch of eight museum images fills a 24 GB GPU.
-        for caption in captions:
-            inputs, prompt_len = self._inputs_with_caption(record, caption)
+        use_sampled = captions == self._sampled_captions
+        for index, caption in enumerate(captions):
+            inputs, prompt_len = self._inputs_with_caption(
+                record,
+                caption,
+                index=index if use_sampled else None,
+            )
             inputs = {key: value.to(self.device) for key, value in inputs.items()}
             start = max(prompt_len - 1, 0)
             outputs = self.model(**inputs)
@@ -236,8 +257,28 @@ class PolicyTrainer:
             values.append(((token_logprobs * mask).sum(dim=-1) / denom)[0])
         return torch.stack(values)
 
-    def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
-        return self.completion_logprobs(record, [caption])[0]
+    def completion_logprob(
+        self,
+        record: dict[str, Any],
+        caption: str,
+        index: int | None = None,
+    ) -> Any:
+        import torch
+
+        inputs, prompt_len = self._inputs_with_caption(record, caption, index=index)
+        inputs = {key: value.to(self.device) for key, value in inputs.items()}
+        start = max(prompt_len - 1, 0)
+        outputs = self.model(**inputs)
+        logits = outputs.logits[:, :-1, :]
+        labels = inputs["input_ids"][:, 1:]
+        logprobs = torch.log_softmax(logits, dim=-1)
+        token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+        mask = torch.zeros_like(token_logprobs)
+        mask[:, start:] = 1
+        if "attention_mask" in inputs:
+            mask = mask * inputs["attention_mask"][:, 1:]
+        denom = mask.sum(dim=-1).clamp_min(1.0)
+        return ((token_logprobs * mask).sum(dim=-1) / denom)[0]
 
     def score(self, record: dict[str, Any], captions: list[str]) -> tuple[list[ScoredCaption], list[float], float]:
         image = self._load_image(record)
@@ -289,8 +330,10 @@ class PolicyTrainer:
         self.optimizer.zero_grad(set_to_none=True)
         new_values = []
         loss_value = 0.0
-        for caption, old_logprob, advantage in zip(captions, old, advantages, strict=True):
-            new_logprob = self.completion_logprob(record, caption)
+        for index, (caption, old_logprob, advantage) in enumerate(
+            zip(captions, old, advantages, strict=True)
+        ):
+            new_logprob = self.completion_logprob(record, caption, index=index)
             ratio = torch.exp(new_logprob - old_logprob)
             unclipped = ratio * advantage
             clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantage

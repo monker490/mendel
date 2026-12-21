@@ -92,3 +92,4 @@ def test_materialize_records_skips_unreadable_images(tmp_path: Path, monkeypatch
         limit=1,
     )
     assert [row["object_id"] for row in records] == [2]
+    assert not (tmp_path / "1.jpg").exists()

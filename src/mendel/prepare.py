@@ -37,6 +37,7 @@ def materialize_records(
         try:
             path = download_image(record["image_url"], local_image_path(image_dir, object_id))
             if not image_is_readable(path):
+                path.unlink(missing_ok=True)
                 raise OSError(f"unreadable image: {path}")
         except (requests.RequestException, OSError) as exc:
             print(f"skip {object_id}: {exc}", flush=True)
