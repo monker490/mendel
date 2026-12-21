@@ -243,14 +243,41 @@ def remote_env_file(args: Any) -> str:
     return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in pairs.items())
 
 
-def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
+def ssh_payload(stdin: str | None) -> bytes | None:
     # Send raw UTF-8 so Windows does not rewrite Unix newlines as CRLF.
-    payload = None if stdin is None else stdin.replace("\r\n", "\n").encode("utf-8")
+    return None if stdin is None else stdin.replace("\r\n", "\n").encode("utf-8")
+
+
+def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
     subprocess.run(
         [*ssh_base(key, user, host, port), remote],
         check=True,
-        input=payload,
+        input=ssh_payload(stdin),
     )
+
+
+def ssh_capture(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote: str,
+    *,
+    retries: int = 8,
+) -> str:
+    last_error = ""
+    for _attempt in range(retries):
+        completed = subprocess.run(
+            [*ssh_base(key, user, host, port), remote],
+            capture_output=True,
+        )
+        if completed.returncode == 0:
+            stdout = completed.stdout or b""
+            return stdout.decode("utf-8", "replace") if isinstance(stdout, bytes) else str(stdout)
+        stderr = completed.stderr or b""
+        last_error = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+        time.sleep(5)
+    raise RuntimeError(f"ssh command failed after retries: {last_error.strip()}")
 
 
 def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> None:
@@ -280,9 +307,60 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         host,
         port,
         "set -euo pipefail; sed -i 's/\\r$//' /workspace/job.env; "
-        "set -a; source /workspace/job.env; set +a; "
-        "bash /workspace/mendel/scripts/gpu_job.sh; rm -f /workspace/job.env",
+        "mkdir -p /workspace/job; "
+        "nohup bash -lc 'set -a; source /workspace/job.env; set +a; "
+        "bash /workspace/mendel/scripts/gpu_job.sh; status=$?; "
+        "rm -f /workspace/job.env; echo $status > /workspace/job/EXIT; exit $status' "
+        ">/workspace/job/nohup.out 2>&1 & echo $! > /workspace/job/pid",
     )
+    wait_for_remote_job(key, user, host, port)
+
+
+def wait_for_remote_job(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    *,
+    timeout_s: int = 10800,
+) -> None:
+    seen = 0
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            log = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "cat /workspace/job/run.log 2>/dev/null || true",
+            )
+            if len(log) > seen:
+                print(log[seen:], end="", flush=True)
+                seen = len(log)
+            status = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "if [ -f /workspace/job/DONE ]; then echo DONE; "
+                "elif [ -f /workspace/job/pid ] && kill -0 \"$(cat /workspace/job/pid)\" 2>/dev/null; then echo RUNNING; "
+                "elif [ -f /workspace/job/EXIT ]; then echo EXIT:$(cat /workspace/job/EXIT); "
+                "elif [ -f /workspace/job/pid ]; then echo FAILED; "
+                "else echo STARTING; fi",
+            ).strip()
+        except RuntimeError as exc:
+            print(f"ssh poll retry: {exc}", flush=True)
+            time.sleep(10)
+            continue
+        if status == "DONE":
+            return
+        if status == "FAILED" or (status.startswith("EXIT:") and status != "EXIT:0"):
+            raise RuntimeError(f"remote training job failed: {status}")
+        if status == "EXIT:0":
+            return
+        time.sleep(15)
+    raise TimeoutError("remote training job did not finish before the timeout")
 
 
 def scp_base(key: Path, port: str) -> list[str]:
@@ -322,13 +400,21 @@ def copy_results(
     ]
     for src, dst in copies:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        completed = subprocess.run(
-            [*scp_base(key, port), src, str(dst)],
-            capture_output=True,
-            text=True,
-        )
-        if completed.returncode != 0:
-            print(f"copy skipped for {src}: {(completed.stderr or completed.stdout).strip()}", flush=True)
+        completed = None
+        last_error = ""
+        for _attempt in range(6):
+            completed = subprocess.run(
+                [*scp_base(key, port), src, str(dst)],
+                capture_output=True,
+                text=True,
+            )
+            if completed.returncode == 0:
+                last_error = ""
+                break
+            last_error = (completed.stderr or completed.stdout or "").strip()
+            time.sleep(5)
+        if last_error:
+            print(f"copy skipped for {src}: {last_error}", flush=True)
 
 
 def destroy_instance(instance_id: int) -> None:
