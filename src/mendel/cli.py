@@ -12,6 +12,7 @@ from mendel.prepare import prepare_split_file
 from mendel.rewards import RewardConfig, score_group
 from mendel.splits import build_split_records
 from mendel.train import train_paper1
+from mendel.vast_job import run_vast_train
 
 
 def build_splits(argv: list[str] | None = None) -> None:
@@ -126,6 +127,29 @@ def train(argv: list[str] | None = None) -> None:
     )
 
 
+def vast_train(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Rent a Vast GPU, train Paper 1, store results, destroy the instance.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--repo", default="https://github.com/monker490/mendel.git")
+    parser.add_argument("--ref", default=None, help="Git branch or tag to clone. Defaults to the current branch.")
+    parser.add_argument("--hub-repo", default="aryslansid/mendel-paper1")
+    parser.add_argument("--debug", action="store_true", default=True)
+    parser.add_argument("--paper", action="store_true", help="Use the paper model and a 48 GB GPU.")
+    parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument("--skip-cycle", action="store_true", default=True)
+    parser.add_argument("--skip-judge", action="store_true", default=True)
+    parser.add_argument("--full-reward", action="store_true", help="Turn CycleCap and the judge on.")
+    parser.add_argument("--yes", action="store_true", help="Actually rent the GPU. Without this flag the command is a dry run.")
+    parser.add_argument("--keep-instance", action="store_true")
+    args = parser.parse_args(argv)
+    if args.paper:
+        args.debug = False
+    if args.full_reward:
+        args.skip_cycle = False
+        args.skip_judge = False
+    run_vast_train(args)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Mendel Paper 1 commands")
     parser.add_argument(
@@ -137,6 +161,7 @@ def main(argv: list[str] | None = None) -> None:
             "evaluate",
             "baseline",
             "train",
+            "vast-train",
         ],
     )
     args, rest = parser.parse_known_args(argv)
@@ -147,6 +172,7 @@ def main(argv: list[str] | None = None) -> None:
         "evaluate": evaluate,
         "baseline": baseline,
         "train": train,
+        "vast-train": vast_train,
     }
     commands[args.command](rest)
 

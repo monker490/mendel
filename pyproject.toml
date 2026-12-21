@@ -30,6 +30,7 @@ train = [
   "peft>=0.12",
   "diffusers>=0.30",
   "dreamsim>=0.2",
+  "huggingface_hub>=0.24",
 ]
 dev = [
   "pytest>=8.0",

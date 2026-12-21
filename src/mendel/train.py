@@ -389,6 +389,14 @@ def train_paper1(
         api.upload_folder(folder_path=str(out_path / "best"), repo_id=push_to_hub)
         summary["hub_repo"] = push_to_hub
         (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        for name in ("metrics.jsonl", "summary.json"):
+            path = out_path / name
+            if path.exists():
+                api.upload_file(
+                    path_or_fileobj=str(path),
+                    path_in_repo=f"run/{name}",
+                    repo_id=push_to_hub,
+                )
 
     print(json.dumps(summary, indent=2))
     return summary
