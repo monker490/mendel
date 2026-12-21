@@ -4,6 +4,8 @@ import hashlib
 import json
 from typing import Any
 
+from mendel.generate import trim_completion_ids
+
 PRECISION_PROMPT = """You are scoring a description of an image.
 
 Description:
@@ -127,8 +129,13 @@ class JudgeScorer:
         )
         with torch.no_grad():
             output_ids = self._model.generate(**inputs, max_new_tokens=400)
-        trimmed = output_ids[:, inputs["input_ids"].shape[1] :]
-        payload = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        tokenizer = self._processor.tokenizer
+        completion_ids = trim_completion_ids(
+            [int(token_id) for token_id in output_ids[0, inputs["input_ids"].shape[1] :].tolist()],
+            eos_id=tokenizer.eos_token_id,
+            pad_id=tokenizer.pad_token_id,
+        )
+        payload = self._processor.decode(completion_ids, skip_special_tokens=True)
         try:
             parsed = parse_judge_json(payload)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):

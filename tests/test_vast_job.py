@@ -10,9 +10,11 @@ from mendel.vast_job import (
     instance_payload,
     instance_status,
     offer_ok,
+    copy_results,
     parse_ssh_url,
     pick_offer,
     remote_env_file,
+    remote_has_results,
     remote_job_timeout_s,
     scp_base,
     ssh_capture,
@@ -167,6 +169,39 @@ def test_ssh_capture_retries_until_success(monkeypatch) -> None:
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
     assert ssh_capture(Path("id_ed25519"), "root", "127.0.0.1", "22", "echo DONE") == "DONE\n"
     assert calls["n"] == 3
+
+
+def test_remote_has_results_reads_done_or_metrics(monkeypatch) -> None:
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", lambda *args, **kwargs: "YES\n")
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is True
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", lambda *args, **kwargs: "NO\n")
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is False
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("ssh down")
+
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", boom)
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is None
+
+
+def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 1
+            self.stdout = ""
+            self.stderr = "Connection closed"
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    copied = copy_results(
+        67056362,
+        tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
 
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:

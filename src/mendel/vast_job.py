@@ -449,12 +449,13 @@ def copy_results(
     user: str,
     host: str,
     port: str,
-) -> None:
+) -> bool:
     local_dir.mkdir(parents=True, exist_ok=True)
     copies = [
         (f"{user}@{host}:/workspace/mendel/outputs/paper1/train/.", local_dir),
         (f"{user}@{host}:/workspace/job", local_dir / "job"),
     ]
+    copied = True
     for src, dst in copies:
         dst.parent.mkdir(parents=True, exist_ok=True)
         completed = None
@@ -471,7 +472,25 @@ def copy_results(
             last_error = (completed.stderr or completed.stdout or "").strip()
             time.sleep(5)
         if last_error:
-            print(f"copy skipped for {src}: {last_error}", flush=True)
+            copied = False
+            print(f"copy failed for {src}: {last_error}", flush=True)
+    return copied
+
+
+def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | None:
+    """True if the GPU machine wrote training outputs. None if SSH cannot check."""
+    try:
+        status = ssh_capture(
+            key,
+            user,
+            host,
+            port,
+            "if [ -f /workspace/job/DONE ] || [ -f /workspace/mendel/outputs/paper1/train/metrics.jsonl ]; "
+            "then echo YES; else echo NO; fi",
+        ).strip()
+    except RuntimeError:
+        return None
+    return status == "YES"
 
 
 def destroy_instance(instance_id: int) -> None:
@@ -522,6 +541,9 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     local_dir: Path | None = None
     job_error: Exception | None = None
     user = host = port = ""
+    copied = False
+    ssh_ready = False
+    keep_for_copy = False
     try:
         created = parse_json(
             run_vast(
@@ -544,14 +566,28 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
         user, host, port = parse_ssh_url(ssh_url)
         wait_for_ssh(key, user, host, port)
+        ssh_ready = True
         run_remote_job(key, user, host, port, args)
     except Exception as exc:
         job_error = exc
         print(f"job failed: {exc}", flush=True)
     finally:
-        if instance_id is not None and user and host and port and local_dir is not None:
-            copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
-        if instance_id is not None and not args.keep_instance:
+        if instance_id is not None and ssh_ready and local_dir is not None:
+            copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+            if not copied:
+                has_results = remote_has_results(key, user, host, port)
+                keep_for_copy = has_results is not False
+                if keep_for_copy:
+                    print(
+                        f"keeping instance {instance_id} because result copy failed; "
+                        "copy the files, then destroy the instance",
+                        flush=True,
+                    )
+                    if job_error is None:
+                        job_error = RuntimeError(
+                            f"could not copy results from instance {instance_id}; instance was kept"
+                        )
+        if instance_id is not None and not args.keep_instance and not keep_for_copy:
             destroy_instance(instance_id)
     if instance_id is not None:
         plan["instance_id"] = instance_id
