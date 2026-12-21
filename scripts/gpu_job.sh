@@ -42,11 +42,22 @@ python -m pip install -e . --no-deps
 # Keep the image CUDA torch. Newer wheels pull torch 2.16, which this driver cannot run.
 CONSTRAINTS="$(mktemp)"
 printf 'torch==2.4.0\ntorchvision==0.19.0\n' > "$CONSTRAINTS"
+# Debug stays on the smoke-tested stack. The paper model Qwen3-VL needs transformers 4.57.
+transformers_pin="transformers==4.51.3"
+accelerate_pin="accelerate==1.2.1"
+peft_pin="peft==0.14.0"
+hub_pin="huggingface_hub==0.30.2"
+if [[ "${MENDEL_DEBUG}" != "1" ]]; then
+  transformers_pin="transformers==4.57.1"
+  accelerate_pin="accelerate==1.10.1"
+  peft_pin="peft==0.18.0"
+  hub_pin="huggingface_hub==0.34.4"
+fi
 pkgs=(
-  "transformers==4.51.3"
-  "accelerate==1.2.1"
-  "peft==0.14.0"
-  "huggingface_hub==0.30.2"
+  "$transformers_pin"
+  "$accelerate_pin"
+  "$peft_pin"
+  "$hub_pin"
   "datasets==3.2.0"
   "ipywidgets==8.1.5"
   "pyarrow==18.1.0"
@@ -81,6 +92,15 @@ require_training_models(
     skip_judge=os.environ.get("MENDEL_SKIP_JUDGE", "1") == "1",
 )
 print("model access ok", flush=True)
+PY
+python - <<'PY'
+import os
+import transformers
+from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+print("transformers", transformers.__version__, flush=True)
+if os.environ.get("MENDEL_DEBUG", "1") != "1" and "qwen3_vl" not in CONFIG_MAPPING:
+    raise SystemExit("Qwen3-VL needs transformers>=4.57.0")
 PY
 
 python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
