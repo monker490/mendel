@@ -49,7 +49,25 @@ GRPO samples descriptions, scores them, and updates LoRA weights from group adva
 python -m mendel train --config configs/paper1.yaml --debug --max-steps 8
 ```
 
-The job writes `outputs/paper1/train/metrics.jsonl`, `best/`, `last/`, and `final/`. It stops on stalled validation reward, English collapse, or `max_steps`. Copy those folders off the GPU machine before destroying the instance. `--push-to-hub monker490/mendel-paper1` uploads the best checkpoint.
+The job writes `outputs/paper1/train/metrics.jsonl`, `best/`, `last/`, and `final/`. It stops on stalled validation reward, English collapse, or `max_steps`. `--push-to-hub aryslansid/mendel-paper1` uploads the best checkpoint plus the run metrics.
+
+## Automated Vast GPU job
+
+This laptop does not train. One command rents a Vast GPU, clones this repo, trains, stores the results, and destroys the instance.
+
+Dry run, no charge:
+
+```bash
+python -m mendel vast-train --debug --max-steps 8
+```
+
+Actual smoke run:
+
+```bash
+python -m mendel vast-train --debug --max-steps 8 --yes
+```
+
+The remote machine clones the current git branch, unless `--ref` is set. Hugging Face credentials are copied over SSH and are not printed. If the job fails, logs are still copied locally and the instance is destroyed. Results go to the private Hugging Face repo `aryslansid/mendel-paper1` and `outputs/paper1/vast-<instance>/`. The first smoke leaves CycleCap and the judge off. Use `--full-reward` only on a GPU with enough memory.
 
 ## Current status
 

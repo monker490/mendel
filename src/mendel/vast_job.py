@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[2]
+VAST_CANDIDATES = [
+    "vastai",
+    str(
+        Path.home()
+        / "AppData/Local/Packages/PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0"
+        / "LocalCache/local-packages/Python311/Scripts/vastai.exe"
+    ),
+]
+
+
+def find_vastai() -> str:
+    for candidate in VAST_CANDIDATES:
+        if candidate == "vastai":
+            found = shutil.which("vastai")
+            if found:
+                return found
+        elif Path(candidate).exists():
+            return candidate
+    raise RuntimeError("vastai CLI is not installed or not on PATH")
+
+
+def run_vast(args: list[str], *, raw: bool = True) -> str:
+    command = [find_vastai(), *args]
+    if raw and "--raw" not in command:
+        command.append("--raw")
+    completed = subprocess.run(command, capture_output=True, text=True)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
+    return completed.stdout
+
+
+def parse_json(text: str) -> Any:
+    text = text.strip()
+    if not text:
+        return None
+    return json.loads(text)
+
+
+def gpu_ram_gb(offer: dict[str, Any]) -> float:
+    value = float(offer.get("gpu_ram") or 0)
+    return value / 1024.0 if value > 256 else value
+
+
+def offer_ok(offer: dict[str, Any], *, min_gpu_ram: float, min_disk: float) -> bool:
+    return (
+        gpu_ram_gb(offer) >= min_gpu_ram
+        and float(offer.get("disk_space") or 0) >= min_disk
+        and float(offer.get("inet_down") or 0) >= 100
+        and int(offer.get("compute_cap") or 0) >= 800
+        and bool(offer.get("rentable", True))
+    )
+
+
+def pick_offer(
+    offers: list[dict[str, Any]],
+    *,
+    min_gpu_ram: float,
+    min_disk: float,
+) -> dict[str, Any]:
+    eligible = [offer for offer in offers if offer_ok(offer, min_gpu_ram=min_gpu_ram, min_disk=min_disk)]
+    if not eligible:
+        raise RuntimeError("no Vast offer matched the GPU, disk, CUDA architecture, and bandwidth filters")
+    eligible.sort(key=lambda offer: float(offer.get("dph_total") or offer.get("dph") or 1e9))
+    return eligible[0]
+
+
+def search_offers(*, min_gpu_ram: float, min_disk: float) -> list[dict[str, Any]]:
+    query = (
+        f"reliability>0.98 num_gpus=1 gpu_ram>={int(min_gpu_ram)} "
+        f"cuda_vers>=12.1 disk_space>={int(min_disk)} rentable=True"
+    )
+    payload = parse_json(run_vast(["search", "offers", query, "-o", "dph", "--limit", "50"]))
+    if isinstance(payload, dict):
+        return list(payload.get("offers") or payload.get("results") or [])
+    return list(payload or [])
+
+
+def parse_ssh_url(ssh_url: str) -> tuple[str, str, str]:
+    text = ssh_url.strip()
+    if text.startswith("ssh://"):
+        parsed = urlparse(text)
+        host = parsed.hostname or ""
+        port = str(parsed.port or 22)
+        user = parsed.username or "root"
+        return user, host, port
+    parts = text.split()
+    host = ""
+    port = "22"
+    user = "root"
+    for index, part in enumerate(parts):
+        if part in {"-p", "-P"} and index + 1 < len(parts):
+            port = parts[index + 1]
+        if "@" in part:
+            user, host = part.split("@", 1)
+    if not host:
+        raise RuntimeError(f"could not parse Vast ssh url: {ssh_url}")
+    return user, host, port
+
+
+def current_git_ref() -> str:
+    try:
+        ref = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=ROOT,
+            text=True,
+        ).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "main"
+    if not ref or ref == "HEAD":
+        return "main"
+    return ref
+
+
+def ensure_ssh_key() -> Path:
+    ssh_dir = Path.home() / ".ssh"
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    key = ssh_dir / "id_ed25519"
+    pub = ssh_dir / "id_ed25519.pub"
+    if not pub.exists():
+        subprocess.run(
+            ["ssh-keygen", "-t", "ed25519", "-f", str(key), "-N", "", "-q"],
+            check=True,
+        )
+    keys = parse_json(run_vast(["show", "ssh-keys"])) or []
+    registered = json.dumps(keys)
+    pubkey = pub.read_text(encoding="utf-8").strip()
+    if pubkey not in registered:
+        run_vast(["create", "ssh-key", str(pub)], raw=False)
+    return key
+
+
+def instance_status(payload: dict[str, Any]) -> str:
+    if "actual_status" in payload or "status" in payload:
+        return str(payload.get("actual_status") or payload.get("status") or "")
+    nested = payload.get("instance") or payload.get("instances")
+    if isinstance(nested, dict):
+        return str(nested.get("actual_status") or nested.get("status") or "")
+    return ""
+
+
+def wait_for_instance(instance_id: int, timeout_s: int = 600) -> dict[str, Any]:
+    deadline = time.time() + timeout_s
+    last: dict[str, Any] = {}
+    while time.time() < deadline:
+        last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+        status = instance_status(last)
+        print(f"instance {instance_id} status: {status}", flush=True)
+        if status == "running":
+            return last
+        if status in {"exited", "unknown", "offline"}:
+            raise RuntimeError(f"instance {instance_id} entered status {status}")
+        time.sleep(15)
+    raise TimeoutError(f"instance {instance_id} did not reach running: {last}")
+
+
+def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
+    return [
+        "ssh",
+        "-i",
+        str(key),
+        "-p",
+        port,
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "UserKnownHostsFile=" + str(Path.home() / ".ssh" / "known_hosts"),
+        f"{user}@{host}",
+    ]
+
+
+def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 300) -> None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        probe = subprocess.run(
+            [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0 and "ssh-ok" in probe.stdout:
+            return
+        time.sleep(10)
+    raise TimeoutError(f"ssh did not become ready for {user}@{host}:{port}")
+
+
+def hf_token() -> str:
+    try:
+        from huggingface_hub import get_token
+    except ImportError as exc:
+        raise RuntimeError("huggingface_hub is required to upload results") from exc
+    token = get_token()
+    if not token:
+        raise RuntimeError("Hugging Face login missing. Run: python -c \"from huggingface_hub import login; login()\"")
+    return token
+
+
+def remote_env_file(args: Any) -> str:
+    pairs = {
+        "HF_TOKEN": hf_token(),
+        "MENDEL_HUB_REPO": args.hub_repo,
+        "MENDEL_DEBUG": "1" if args.debug else "0",
+        "MENDEL_MAX_STEPS": "" if args.max_steps is None else str(args.max_steps),
+        "MENDEL_SKIP_CYCLE": "1" if args.skip_cycle else "0",
+        "MENDEL_SKIP_JUDGE": "1" if args.skip_judge else "0",
+        "MENDEL_CONFIG": args.config,
+    }
+    return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in pairs.items())
+
+
+def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
+    subprocess.run(
+        [*ssh_base(key, user, host, port), remote],
+        check=True,
+        input=stdin,
+        text=True,
+    )
+
+
+def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> None:
+    repo = shlex.quote(args.repo)
+    ref = shlex.quote(args.ref)
+    clone = (
+        "set -euo pipefail; "
+        "mkdir -p /workspace; "
+        "if ! command -v git >/dev/null; then apt-get update && apt-get install -y git; fi; "
+        f"rm -rf /workspace/mendel; git clone --depth 1 --branch {ref} {repo} /workspace/mendel"
+    )
+    print("cloning repo onto the GPU machine", flush=True)
+    ssh_run(key, user, host, port, clone)
+    print("sending job environment without printing secrets", flush=True)
+    ssh_run(
+        key,
+        user,
+        host,
+        port,
+        "umask 077; cat > /workspace/job.env",
+        stdin=remote_env_file(args),
+    )
+    print("starting remote training job", flush=True)
+    ssh_run(
+        key,
+        user,
+        host,
+        port,
+        "set -euo pipefail; set -a; source /workspace/job.env; set +a; "
+        "bash /workspace/mendel/scripts/gpu_job.sh; rm -f /workspace/job.env",
+    )
+
+
+def copy_results(instance_id: int, local_dir: Path) -> None:
+    local_dir.mkdir(parents=True, exist_ok=True)
+    copies = [
+        (
+            f"{instance_id}:/workspace/mendel/outputs/paper1/train/",
+            f"local:{local_dir.as_posix()}/",
+        ),
+        (
+            f"{instance_id}:/workspace/job/",
+            f"local:{(local_dir / 'job').as_posix()}/",
+        ),
+    ]
+    for src, dst in copies:
+        completed = subprocess.run([find_vastai(), "copy", src, dst], capture_output=True, text=True)
+        if completed.returncode != 0:
+            print(f"copy skipped for {src}: {(completed.stderr or completed.stdout).strip()}", flush=True)
+
+
+def destroy_instance(instance_id: int) -> None:
+    print(f"destroying instance {instance_id}", flush=True)
+    run_vast(["destroy", "instance", str(instance_id), "-y"], raw=False)
+
+
+def run_vast_train(args: Any) -> dict[str, Any]:
+    if not args.ref:
+        args.ref = current_git_ref()
+    min_gpu_ram = 48.0 if not args.debug else 24.0
+    min_disk = 100.0 if not args.skip_cycle else 60.0
+    offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
+    offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
+    plan = {
+        "offer_id": offer.get("id"),
+        "gpu_name": offer.get("gpu_name"),
+        "gpu_ram_gb": gpu_ram_gb(offer),
+        "dph_total": offer.get("dph_total"),
+        "geolocation": offer.get("geolocation"),
+        "hub_repo": args.hub_repo,
+        "ref": args.ref,
+        "debug": args.debug,
+        "max_steps": args.max_steps,
+        "skip_cycle": args.skip_cycle,
+        "skip_judge": args.skip_judge,
+        "dry_run": not args.yes,
+    }
+    print(json.dumps(plan, indent=2), flush=True)
+    if not args.yes:
+        print("dry run only. Re-run with --yes to rent the GPU, train, store results, and destroy the instance.")
+        return plan
+
+    key = ensure_ssh_key()
+    created = parse_json(
+        run_vast(
+            [
+                "create",
+                "instance",
+                str(offer["id"]),
+                "--image",
+                "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                "--disk",
+                str(int(min_disk)),
+                "--ssh",
+                "--direct",
+            ]
+        )
+    )
+    instance_id = int(created["new_contract"])
+    local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+    job_error: Exception | None = None
+    try:
+        wait_for_instance(instance_id)
+        ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
+        user, host, port = parse_ssh_url(ssh_url)
+        wait_for_ssh(key, user, host, port)
+        run_remote_job(key, user, host, port, args)
+    except Exception as exc:
+        job_error = exc
+        print(f"job failed: {exc}", flush=True)
+    finally:
+        copy_results(instance_id, local_dir)
+        if not args.keep_instance:
+            destroy_instance(instance_id)
+    plan["instance_id"] = instance_id
+    plan["local_results"] = str(local_dir)
+    if job_error is not None:
+        raise job_error
+    return plan
