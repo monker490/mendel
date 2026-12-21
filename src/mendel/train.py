@@ -161,19 +161,14 @@ class PolicyTrainer:
         self.model.eval()
         prompt_len = inputs["input_ids"].shape[1]
         with torch.no_grad():
-            text = ""
-            for _attempt in range(4):
-                output_ids = self.model.generate(
-                    **inputs,
-                    max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                    logits_processor=self._latin_processor,
-                )
-                text = self.processor.decode(
-                    output_ids[0, prompt_len:], skip_special_tokens=True
-                ).strip()
-                if caption_is_usable(text):
-                    break
-        return text
+            output_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                logits_processor=self._latin_processor,
+            )
+        return self.processor.decode(
+            output_ids[0, prompt_len:], skip_special_tokens=True
+        ).strip()
 
     def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
         import torch
