@@ -39,6 +39,16 @@ python -m mendel prepare-pilot --config configs/paper1.yaml
 
 Training, CycleCap reconstruction, and the zero-shot VLM baseline need a GPU and `pip install -e .[train]`.
 
+## Training loop
+
+GRPO does not use a caption cross-entropy loss. The loop samples descriptions, scores them, and updates LoRA weights from group advantages.
+
+```bash
+python -m mendel train --config configs/paper1.yaml --debug --max-steps 8
+```
+
+The job writes `outputs/paper1/train/metrics.jsonl`, `best/`, `last/`, and `final/`. It stops on stalled validation reward, English collapse, or `max_steps`. Copy those folders off the GPU machine before destroying the instance. `--push-to-hub monker490/mendel-paper1` uploads the best checkpoint.
+
 ## Current status
 
-The Paper 1 data path, English evaluation, reward math, and tests run locally. No journal numbers are claimed yet.
+The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. GPU training has not started. No journal numbers are claimed yet.
