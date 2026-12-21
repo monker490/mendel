@@ -83,6 +83,10 @@ class PolicyTrainer:
         )
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
+        if hasattr(base, "gradient_checkpointing_enable"):
+            base.gradient_checkpointing_enable()
+        if hasattr(base, "enable_input_require_grads"):
+            base.enable_input_require_grads()
         lora = LoraConfig(
             task_type="CAUSAL_LM",
             r=int(grpo_cfg["lora_rank"]),
@@ -133,6 +137,7 @@ class PolicyTrainer:
                 )
                 text = self.processor.decode(output_ids[0][prompt_len:], skip_special_tokens=True)
                 captions.append(text.strip())
+        torch.cuda.empty_cache()
         return captions
 
     def greedy_caption(self, record: dict[str, Any]) -> str:
@@ -163,25 +168,27 @@ class PolicyTrainer:
             text=[prompt_text], images=[image], return_tensors="pt"
         )
         prompt_len = int(prompt_inputs["input_ids"].shape[1])
-        texts = [prompt_text + caption for caption in captions]
-        inputs = self.processor(
-            text=texts,
-            images=[image] * len(captions),
-            return_tensors="pt",
-            padding=True,
-        ).to(self.device)
-        outputs = self.model(**inputs)
-        logits = outputs.logits[:, :-1, :]
-        labels = inputs["input_ids"][:, 1:]
-        logprobs = torch.log_softmax(logits, dim=-1)
-        token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
-        mask = torch.zeros_like(token_logprobs)
+        values = []
         start = max(prompt_len - 1, 0)
-        mask[:, start:] = 1
-        if "attention_mask" in inputs:
-            mask = mask * inputs["attention_mask"][:, 1:]
-        denom = mask.sum(dim=-1).clamp_min(1.0)
-        return (token_logprobs * mask).sum(dim=-1) / denom
+        # Score one caption at a time. A batch of eight museum images fills a 24 GB GPU.
+        for caption in captions:
+            inputs = self.processor(
+                text=[prompt_text + caption],
+                images=[image],
+                return_tensors="pt",
+            ).to(self.device)
+            outputs = self.model(**inputs)
+            logits = outputs.logits[:, :-1, :]
+            labels = inputs["input_ids"][:, 1:]
+            logprobs = torch.log_softmax(logits, dim=-1)
+            token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+            mask = torch.zeros_like(token_logprobs)
+            mask[:, start:] = 1
+            if "attention_mask" in inputs:
+                mask = mask * inputs["attention_mask"][:, 1:]
+            denom = mask.sum(dim=-1).clamp_min(1.0)
+            values.append(((token_logprobs * mask).sum(dim=-1) / denom)[0])
+        return torch.stack(values)
 
     def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
         return self.completion_logprobs(record, [caption])[0]
@@ -231,17 +238,23 @@ class PolicyTrainer:
         self.model.eval()
         with torch.no_grad():
             old = self.completion_logprobs(record, captions).detach()
-        new = self.completion_logprobs(record, captions)
-        adv = torch.tensor(advantages, device=new.device, dtype=new.dtype)
-        ratio = torch.exp(new - old)
+        torch.cuda.empty_cache()
         clip_eps = float(self.grpo_cfg["clip_eps"])
-        unclipped = ratio * adv
-        clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv
-        loss = -torch.minimum(unclipped, clipped).mean()
-
         self.optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        new_values = []
+        loss_value = 0.0
+        for caption, old_logprob, advantage in zip(captions, old, advantages, strict=True):
+            new_logprob = self.completion_logprob(record, caption)
+            ratio = torch.exp(new_logprob - old_logprob)
+            unclipped = ratio * advantage
+            clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantage
+            caption_loss = -torch.minimum(unclipped, clipped) / len(captions)
+            caption_loss.backward()
+            new_values.append(float(new_logprob.detach().cpu()))
+            loss_value += float(caption_loss.detach().cpu())
         self.optimizer.step()
+        new = torch.tensor(new_values, device=old.device, dtype=old.dtype)
+        loss = torch.tensor(loss_value, device=old.device, dtype=old.dtype)
 
         stats = grpo_clip_loss(
             [float(value) for value in new.detach().cpu()],
