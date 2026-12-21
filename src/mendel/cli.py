@@ -174,7 +174,10 @@ def main(argv: list[str] | None = None) -> None:
         "train": train,
         "vast-train": vast_train,
     }
-    commands[args.command](rest)
+    try:
+        commands[args.command](rest)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def score_captions(argv: list[str] | None = None) -> None:
