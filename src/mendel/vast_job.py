@@ -175,7 +175,9 @@ def wait_for_instance(instance_id: int, timeout_s: int = 600) -> dict[str, Any]:
         if status in {"exited", "unknown", "offline"}:
             raise RuntimeError(f"instance {instance_id} entered status {status}")
         time.sleep(15)
-    raise TimeoutError(f"instance {instance_id} did not reach running: {last}")
+    raise TimeoutError(
+        f"instance {instance_id} did not reach running: {instance_status(last) or 'unknown'}"
+    )
 
 
 def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
