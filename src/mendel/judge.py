@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -51,6 +52,16 @@ def precision_score(parsed: dict[str, Any]) -> float:
     return verified / len(assertions)
 
 
+def image_cache_key(image: Any) -> str:
+    """Stable judge-cache key. `id(image)` is unsafe after the image is freed."""
+    from PIL import Image
+
+    if isinstance(image, Image.Image):
+        digest = hashlib.sha1(image.tobytes()).hexdigest()
+        return f"{image.size[0]}x{image.size[1]}:{digest}"
+    return str(image)
+
+
 class JudgeScorer:
     """Frozen VLM judge for English quality and pointable precision."""
 
@@ -59,7 +70,7 @@ class JudgeScorer:
         self.device = device
         self._model = None
         self._processor = None
-        self._cache: dict[tuple[int, str], dict[str, Any]] = {}
+        self._cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _load(self) -> None:
         if self._model is not None:
@@ -82,7 +93,7 @@ class JudgeScorer:
 
         if not isinstance(image, Image.Image):
             image = Image.open(image).convert("RGB")
-        cache_key = (id(image), caption)
+        cache_key = (image_cache_key(image), caption)
         if cache_key in self._cache:
             return self._cache[cache_key]
         prompt = PRECISION_PROMPT.format(caption=caption)

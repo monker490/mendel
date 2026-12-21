@@ -1,4 +1,6 @@
-from mendel.judge import linguistic_score, parse_judge_json, precision_score
+from PIL import Image
+
+from mendel.judge import image_cache_key, linguistic_score, parse_judge_json, precision_score
 
 
 def test_judge_scores() -> None:
@@ -17,3 +19,11 @@ def test_judge_scores() -> None:
     )
     assert precision_score(parsed) == 0.5
     assert linguistic_score(parsed) == 0.8
+
+
+def test_image_cache_key_is_stable_for_equal_images() -> None:
+    left = Image.new("RGB", (4, 4), color=(12, 34, 56))
+    right = Image.new("RGB", (4, 4), color=(12, 34, 56))
+    other = Image.new("RGB", (4, 4), color=(1, 2, 3))
+    assert image_cache_key(left) == image_cache_key(right)
+    assert image_cache_key(left) != image_cache_key(other)

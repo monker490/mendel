@@ -34,3 +34,4 @@ def test_training_loop_stops_on_patience() -> None:
     assert result["stop_reason"] == "no_val_improvement"
     assert result["steps"] == 6
     assert len(updates) == 6
+    assert result["history"][0]["seconds"] >= 0

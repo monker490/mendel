@@ -46,6 +46,7 @@ grpo:
   patience: 3
   min_delta: 0.005
   stop_english_floor: 0.5
+  val_limit: 4
 
 eval:
   retrieval_distractors: 15

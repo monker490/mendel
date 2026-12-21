@@ -29,6 +29,8 @@ A local pilot may download a small subset of those images. The full Paper 1 run 
 
 ## Method
 
+Training details: [`training.md`](training.md).
+
 For each image, sample 8 descriptions.
 
 1. English score: clarity, fluency, and coherence. If the score is below the gate, cycle and precision rewards are zero.

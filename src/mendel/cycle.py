@@ -21,6 +21,7 @@ class CycleScorer:
         self._pipe = None
         self._dreamsim = None
         self._preprocess = None
+        self._recon_cache: dict[str, Image.Image] = {}
 
     def _load(self) -> None:
         if self._pipe is not None:
@@ -34,14 +35,20 @@ class CycleScorer:
             self.text_to_image_model,
             torch_dtype=dtype,
         ).to(self.device)
+        if hasattr(self._pipe, "enable_vae_slicing"):
+            self._pipe.enable_vae_slicing()
         self._dreamsim, self._preprocess = dreamsim(pretrained=True, device=self.device)
 
     def reconstruct(self, caption: str, out_path: Path | None = None) -> Image.Image:
+        cached = self._recon_cache.get(caption)
+        if cached is not None and out_path is None:
+            return cached
         self._load()
         import torch
 
         generator = torch.Generator(device=self.device).manual_seed(self.seed)
         image = self._pipe(caption, generator=generator).images[0]
+        self._recon_cache[caption] = image
         if out_path is not None:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             image.save(out_path)
@@ -56,6 +63,6 @@ class CycleScorer:
 
     def __call__(self, image: Any, caption: str) -> float:
         if not isinstance(image, Image.Image):
-            image = Image.open(image)
+            image = Image.open(image).convert("RGB")
         reconstructed = self.reconstruct(caption)
         return self.similarity(image, reconstructed)

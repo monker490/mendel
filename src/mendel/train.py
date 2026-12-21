@@ -74,6 +74,8 @@ class PolicyTrainer:
         self.judge = judge
         self.skip_cycle = skip_cycle
         self.skip_judge = skip_judge
+        self._image_path: str | None = None
+        self._image = None
         self.processor = AutoProcessor.from_pretrained(model_name)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
@@ -97,10 +99,17 @@ class PolicyTrainer:
             add_generation_prompt=True,
         )
 
+    def _load_image(self, record: dict[str, Any]) -> Any:
+        path = str(record["image_path"])
+        if self._image_path != path or self._image is None:
+            self._image = load_rgb(Path(path))
+            self._image_path = path
+        return self._image
+
     def sample_group(self, record: dict[str, Any]) -> list[str]:
         import torch
 
-        image = load_rgb(Path(record["image_path"]))
+        image = self._load_image(record)
         prompt_text = self._prompt_text(image, record["prompt"])
         inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
             self.device
@@ -125,7 +134,7 @@ class PolicyTrainer:
     def greedy_caption(self, record: dict[str, Any]) -> str:
         import torch
 
-        image = load_rgb(Path(record["image_path"]))
+        image = self._load_image(record)
         prompt_text = self._prompt_text(image, record["prompt"])
         inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
             self.device
@@ -141,19 +150,22 @@ class PolicyTrainer:
             output_ids[0, prompt_len:], skip_special_tokens=True
         ).strip()
 
-    def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
+    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
         import torch
 
-        image = load_rgb(Path(record["image_path"]))
+        image = self._load_image(record)
         prompt_text = self._prompt_text(image, record["prompt"])
-        full_text = prompt_text + caption
         prompt_inputs = self.processor(
             text=[prompt_text], images=[image], return_tensors="pt"
         )
-        inputs = self.processor(text=[full_text], images=[image], return_tensors="pt").to(
-            self.device
-        )
         prompt_len = int(prompt_inputs["input_ids"].shape[1])
+        texts = [prompt_text + caption for caption in captions]
+        inputs = self.processor(
+            text=texts,
+            images=[image] * len(captions),
+            return_tensors="pt",
+            padding=True,
+        ).to(self.device)
         outputs = self.model(**inputs)
         logits = outputs.logits[:, :-1, :]
         labels = inputs["input_ids"][:, 1:]
@@ -164,11 +176,14 @@ class PolicyTrainer:
         mask[:, start:] = 1
         if "attention_mask" in inputs:
             mask = mask * inputs["attention_mask"][:, 1:]
-        denom = mask.sum().clamp_min(1.0)
-        return (token_logprobs * mask).sum() / denom
+        denom = mask.sum(dim=-1).clamp_min(1.0)
+        return (token_logprobs * mask).sum(dim=-1) / denom
+
+    def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
+        return self.completion_logprobs(record, [caption])[0]
 
     def score(self, record: dict[str, Any], captions: list[str]) -> tuple[list[ScoredCaption], list[float], float]:
-        image = load_rgb(Path(record["image_path"]))
+        image = self._load_image(record)
 
         def english_fn(text: str) -> float:
             if self.judge is not None and not self.skip_judge:
@@ -202,16 +217,19 @@ class PolicyTrainer:
     def update(self, record: dict[str, Any], captions: list[str], advantages: list[float]) -> dict[str, float]:
         import torch
 
+        kl_beta = float(self.grpo_cfg.get("kl_beta", 0.0))
+        if kl_beta:
+            raise RuntimeError(
+                "kl_beta is set, but this trainer has no frozen reference model yet. Use kl_beta: 0.0."
+            )
+
+        # Dropout must stay off for both old and new logprobs, or the GRPO ratio is noise.
         self.model.eval()
         with torch.no_grad():
-            old = [float(self.completion_logprob(record, caption).detach().cpu()) for caption in captions]
-
-        self.model.train()
-        new_tensors = [self.completion_logprob(record, caption) for caption in captions]
-        new = torch.stack(new_tensors)
-        old_t = torch.tensor(old, device=new.device, dtype=new.dtype)
+            old = self.completion_logprobs(record, captions).detach()
+        new = self.completion_logprobs(record, captions)
         adv = torch.tensor(advantages, device=new.device, dtype=new.dtype)
-        ratio = torch.exp(new - old_t)
+        ratio = torch.exp(new - old)
         clip_eps = float(self.grpo_cfg["clip_eps"])
         unclipped = ratio * adv
         clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv
@@ -222,11 +240,11 @@ class PolicyTrainer:
         self.optimizer.step()
 
         stats = grpo_clip_loss(
-            [float(value.detach().cpu()) for value in new_tensors],
-            old,
+            [float(value) for value in new.detach().cpu()],
+            [float(value) for value in old.cpu()],
             advantages,
             clip_eps=clip_eps,
-            kl_beta=float(self.grpo_cfg.get("kl_beta", 0.0)),
+            kl_beta=0.0,
         )
         stats["loss"] = float(loss.detach().cpu())
         return stats
@@ -279,16 +297,32 @@ def train_paper1(
     model_name = cfg["debug_policy_model"] if debug else cfg["policy_model"]
     device = "cuda"
 
-    train_records = read_jsonl(Path(train_manifest))
-    val_records = read_jsonl(Path(val_manifest))
+    train_path = Path(train_manifest)
+    val_path = Path(val_manifest)
+    if not train_path.exists():
+        raise RuntimeError(f"missing training manifest: {train_path}")
+    if not val_path.exists():
+        raise RuntimeError(f"missing validation manifest: {val_path}")
+
+    train_records = read_jsonl(train_path)
+    val_records = read_jsonl(val_path)
     if not train_records:
         raise RuntimeError(f"no training records in {train_manifest}")
+    val_limit = grpo_cfg.get("val_limit")
+    if debug and not val_limit:
+        val_limit = 4
+    if val_limit:
+        val_records = val_records[: int(val_limit)]
+    if not val_records:
+        raise RuntimeError(f"no validation records in {val_manifest}")
 
     steps = max_steps or int(grpo_cfg.get("max_steps") or (int(grpo_cfg["epochs"]) * len(train_records)))
     eval_every = int(grpo_cfg.get("eval_every", 4))
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     metrics_path = out_path / "metrics.jsonl"
+    if metrics_path.exists():
+        metrics_path.unlink()
 
     cycle = None if skip_cycle else CycleScorer(str(cfg["text_to_image_model"]), device=device, seed=int(cfg["seed"]))
     judge = None if skip_judge else JudgeScorer(str(cfg["judge_model"]), device=device)
@@ -313,7 +347,11 @@ def train_paper1(
         with metrics_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=True) + "\n")
         printable = {key: row[key] for key in row if key not in {"captions", "advantages"}}
-        print(json.dumps(printable))
+        print(json.dumps(printable), flush=True)
+        captions = row.get("captions") or []
+        if captions:
+            preview = str(captions[0]).replace("\n", " ")[:160]
+            print(f"  caption: {preview}", flush=True)
         if "val_reward" in row:
             trainer.save(out_path / "last")
             if row.get("best_val_reward") == row.get("val_reward"):

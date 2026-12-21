@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -42,6 +43,7 @@ def run_training_loop(
     last_step = 0
 
     for step in range(1, max_steps + 1):
+        step_started = time.perf_counter()
         record = train_records[(step - 1) % len(train_records)]
         captions = sample_fn(record)
         scored, advantages, group_reward = score_fn(record, captions)
@@ -56,6 +58,7 @@ def run_training_loop(
             "captions": captions,
             "advantages": advantages,
             "n_scored": len(scored),
+            "seconds": round(time.perf_counter() - step_started, 3),
         }
 
         should_eval = step % eval_every == 0 or step == max_steps
