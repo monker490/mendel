@@ -169,13 +169,15 @@ def instance_status(payload: dict[str, Any]) -> str:
     return ""
 
 
-def wait_for_instance(instance_id: int, timeout_s: int = 600) -> dict[str, Any]:
+def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]:
     deadline = time.time() + timeout_s
     last: dict[str, Any] = {}
     while time.time() < deadline:
         last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
         status = instance_status(last)
-        print(f"instance {instance_id} status: {status}", flush=True)
+        detail = str(last.get("status_msg") or "").strip().splitlines()
+        suffix = f" ({detail[-1][:160]})" if detail else ""
+        print(f"instance {instance_id} status: {status}{suffix}", flush=True)
         if status == "running":
             return last
         if status in {"exited", "unknown", "offline"}:
@@ -209,7 +211,7 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
     ]
 
 
-def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 300) -> None:
+def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 600) -> None:
     deadline = time.time() + timeout_s
     last_error = ""
     while time.time() < deadline:
@@ -374,7 +376,8 @@ def wait_for_remote_job(
     timeout_s: int = 10800,
 ) -> None:
     seen = 0
-    deadline = time.time() + timeout_s
+    started = time.time()
+    deadline = started + timeout_s
     while time.time() < deadline:
         try:
             log = ssh_capture(
@@ -408,6 +411,8 @@ def wait_for_remote_job(
             raise RuntimeError(f"remote training job failed: {status}")
         if status == "EXIT:0":
             return
+        if status == "STARTING" and time.time() - started > 180:
+            raise RuntimeError("remote training job never wrote a pid")
         time.sleep(15)
     raise TimeoutError("remote training job did not finish before the timeout")
 

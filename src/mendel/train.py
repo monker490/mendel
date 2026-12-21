@@ -154,7 +154,7 @@ class PolicyTrainer:
                         pad_id=tokenizer.pad_token_id,
                     )
                     text = self.processor.decode(
-                        output_ids[0][prompt_len:], skip_special_tokens=True
+                        completion_ids, skip_special_tokens=True
                     ).strip()
                     if caption_is_usable(text):
                         break
@@ -174,15 +174,19 @@ class PolicyTrainer:
         )
         self.model.eval()
         prompt_len = inputs["input_ids"].shape[1]
+        tokenizer = self.processor.tokenizer
         with torch.no_grad():
             output_ids = self.model.generate(
                 **inputs,
                 max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
                 logits_processor=self._latin_processor,
             )
-        return self.processor.decode(
-            output_ids[0, prompt_len:], skip_special_tokens=True
-        ).strip()
+        completion_ids = trim_completion_ids(
+            [int(token_id) for token_id in output_ids[0, prompt_len:].tolist()],
+            eos_id=tokenizer.eos_token_id,
+            pad_id=tokenizer.pad_token_id,
+        )
+        return self.processor.decode(completion_ids, skip_special_tokens=True).strip()
 
     def _caption_token_ids(self, caption: str, index: int | None = None) -> list[int]:
         if (

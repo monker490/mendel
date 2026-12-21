@@ -35,3 +35,4 @@ def test_trim_completion_ids_stops_at_eos_and_pad() -> None:
     assert trim_completion_ids([4, 5, 2, 0, 0], eos_id=2, pad_id=0) == [4, 5, 2]
     assert trim_completion_ids([4, 5, 0, 0], eos_id=2, pad_id=0) == [4, 5]
     assert trim_completion_ids([4, 5], eos_id=2, pad_id=0) == [4, 5]
+    assert trim_completion_ids([4, 5, 2, 2], eos_id=2, pad_id=2) == [4, 5, 2]

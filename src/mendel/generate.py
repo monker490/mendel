@@ -25,11 +25,12 @@ def trim_completion_ids(
     trimmed: list[int] = []
     for token_id in token_ids:
         value = int(token_id)
+        if eos_id is not None and value == int(eos_id):
+            trimmed.append(value)
+            break
         if pad_id is not None and value == int(pad_id):
             break
         trimmed.append(value)
-        if eos_id is not None and value == int(eos_id):
-            break
     return trimmed
 
 
