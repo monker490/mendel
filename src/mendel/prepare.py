@@ -12,7 +12,7 @@ from mendel.data import download_image, read_jsonl, write_jsonl
 def image_is_readable(path: Path) -> bool:
     try:
         with Image.open(path) as image:
-            image.verify()
+            image.load()
         return True
     except (UnidentifiedImageError, OSError, ValueError):
         return False
@@ -35,7 +35,11 @@ def materialize_records(
             break
         object_id = int(record["object_id"])
         try:
-            path = download_image(record["image_url"], local_image_path(image_dir, object_id))
+            path = local_image_path(image_dir, object_id)
+            path = download_image(record["image_url"], path)
+            if not image_is_readable(path):
+                path.unlink(missing_ok=True)
+                path = download_image(record["image_url"], path)
             if not image_is_readable(path):
                 path.unlink(missing_ok=True)
                 raise OSError(f"unreadable image: {path}")

@@ -478,6 +478,19 @@ def copy_results(
     return train_copied or (local_dir / "metrics.jsonl").exists()
 
 
+def local_failed_without_results(local_dir: Path) -> bool:
+    """True when copied job logs show a finished failure and no training metrics."""
+    if (local_dir / "metrics.jsonl").exists():
+        return False
+    job_dir = local_dir / "job"
+    if (job_dir / "DONE").exists():
+        return False
+    exit_path = job_dir / "EXIT"
+    if not exit_path.exists():
+        return False
+    return exit_path.read_text(encoding="utf-8", errors="replace").strip() not in {"", "0"}
+
+
 def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | None:
     """True if the GPU machine wrote training outputs. None if SSH cannot check."""
     try:
@@ -578,8 +591,11 @@ def run_vast_train(args: Any) -> dict[str, Any]:
             if not copied and (local_dir / "metrics.jsonl").exists():
                 copied = True
             if not copied:
-                has_results = remote_has_results(key, user, host, port)
-                keep_for_copy = has_results is not False
+                if local_failed_without_results(local_dir):
+                    keep_for_copy = False
+                else:
+                    has_results = remote_has_results(key, user, host, port)
+                    keep_for_copy = has_results is not False
                 if keep_for_copy:
                     print(
                         f"keeping instance {instance_id} because result copy failed; "

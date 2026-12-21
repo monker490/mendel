@@ -105,6 +105,20 @@ class PolicyTrainer:
             lr=float(grpo_cfg["learning_rate"]),
         )
 
+    def _caption_ready(self, text: str) -> bool:
+        if not caption_is_usable(text):
+            return False
+        if not self.skip_judge:
+            return True
+        return (
+            heuristic_english_score(
+                text,
+                min_words=self.reward_cfg.min_words,
+                max_words=self.reward_cfg.max_words,
+            )
+            >= self.reward_cfg.english_gate
+        )
+
     def _eval_mode(self) -> None:
         self.model.eval()
 
@@ -168,7 +182,7 @@ class PolicyTrainer:
                     text = self.processor.decode(
                         completion_ids, skip_special_tokens=True
                     ).strip()
-                    if caption_is_usable(text):
+                    if self._caption_ready(text):
                         break
                 captions.append(text)
                 self._sampled_captions.append(text)

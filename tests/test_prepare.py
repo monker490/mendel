@@ -93,3 +93,31 @@ def test_materialize_records_skips_unreadable_images(tmp_path: Path, monkeypatch
     )
     assert [row["object_id"] for row in records] == [2]
     assert not (tmp_path / "1.jpg").exists()
+
+
+def test_materialize_records_retries_unreadable_download(tmp_path: Path, monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            dest.write_bytes(b"not-an-image")
+        else:
+            _write_image(dest)
+        return dest
+
+    monkeypatch.setattr("mendel.prepare.download_image", fake_download)
+    records = materialize_records(
+        [
+            {
+                "object_id": 7,
+                "image_url": "https://images.example/7.jpg",
+                "prompt": "Describe what you see.",
+            }
+        ],
+        tmp_path,
+    )
+    assert calls["n"] == 2
+    assert [row["object_id"] for row in records] == [7]
+    assert (tmp_path / "7.jpg").exists()

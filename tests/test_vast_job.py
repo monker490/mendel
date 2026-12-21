@@ -9,6 +9,7 @@ from mendel.vast_job import (
     gpu_ram_gb,
     instance_payload,
     instance_status,
+    local_failed_without_results,
     offer_ok,
     copy_results,
     parse_ssh_url,
@@ -227,6 +228,15 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
         port="22",
     )
     assert copied is True
+
+
+def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "EXIT").write_text("1\n", encoding="utf-8")
+    assert local_failed_without_results(tmp_path) is True
+    (tmp_path / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+    assert local_failed_without_results(tmp_path) is False
 
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
