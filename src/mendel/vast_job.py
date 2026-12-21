@@ -248,12 +248,32 @@ def ssh_payload(stdin: str | None) -> bytes | None:
     return None if stdin is None else stdin.replace("\r\n", "\n").encode("utf-8")
 
 
-def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
-    subprocess.run(
-        [*ssh_base(key, user, host, port), remote],
-        check=True,
-        input=ssh_payload(stdin),
-    )
+def ssh_run(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote: str,
+    *,
+    stdin: str | None = None,
+    retries: int = 1,
+) -> None:
+    last_error: Exception | None = None
+    for attempt in range(max(retries, 1)):
+        try:
+            subprocess.run(
+                [*ssh_base(key, user, host, port), remote],
+                check=True,
+                input=ssh_payload(stdin),
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+            if attempt + 1 >= max(retries, 1):
+                break
+            time.sleep(5)
+    assert last_error is not None
+    raise last_error
 
 
 def ssh_capture(
@@ -297,7 +317,7 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         f"rm -rf /workspace/mendel; git clone --depth 1 --branch {ref} {repo} /workspace/mendel"
     )
     print("cloning repo onto the GPU machine", flush=True)
-    ssh_run(key, user, host, port, clone)
+    ssh_run(key, user, host, port, clone, retries=6)
     print("sending job environment without printing secrets", flush=True)
     ssh_run(
         key,
@@ -306,6 +326,7 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         port,
         "umask 077; cat > /workspace/job.env",
         stdin=remote_env_file(args),
+        retries=6,
     )
     print("starting remote training job", flush=True)
     start = (
@@ -319,16 +340,20 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
     try:
         ssh_run(key, user, host, port, start)
     except subprocess.CalledProcessError:
-        started = ssh_capture(
-            key,
-            user,
-            host,
-            port,
-            "if [ -f /workspace/job/pid ]; then echo STARTED; else echo MISSING; fi",
-        ).strip()
-        if started != "STARTED":
-            raise
-        print("ssh dropped after the remote job started; waiting for it to finish", flush=True)
+        try:
+            started = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "if [ -f /workspace/job/pid ]; then echo STARTED; else echo MISSING; fi",
+            ).strip()
+        except RuntimeError:
+            print("ssh still down after start; waiting in case the remote job launched", flush=True)
+        else:
+            if started != "STARTED":
+                raise
+            print("ssh dropped after the remote job started; waiting for it to finish", flush=True)
     wait_for_remote_job(key, user, host, port, timeout_s=remote_job_timeout_s(args))
 
 

@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 from types import SimpleNamespace
@@ -117,6 +118,21 @@ def test_ssh_run_sends_unix_newlines(monkeypatch) -> None:
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     ssh_run(Path("id_ed25519"), "root", "127.0.0.1", "22", "cat", stdin="export A=1\r\nexport B=2\n")
     assert captured["input"] == b"export A=1\nexport B=2\n"
+
+
+def test_ssh_run_retries_until_success(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def fake_run(command, check, input):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise subprocess.CalledProcessError(255, command)
+        return None
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    ssh_run(Path("id_ed25519"), "root", "127.0.0.1", "22", "echo ok", retries=4)
+    assert calls["n"] == 3
 
 
 def test_ssh_capture_retries_until_success(monkeypatch) -> None:
