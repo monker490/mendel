@@ -10,7 +10,7 @@ NON_LATIN_RE = re.compile(r"[^\x00-\x7F]")
 CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
 REFUSAL_RE = re.compile(
     r"("
-    r"can(?:no)?t see (?:any |the |an )?image"
+    r"can(?:no)?['’]?t see (?:any |the |an )?image"
     r"|do not see (?:any |the |an )?(?:visual )?image"
     r"|don't see (?:any |the |an )?(?:visual )?image"
     r"|don't have (?:any |a )?specific image"
@@ -72,6 +72,12 @@ def contains_non_english_script(text: str) -> bool:
 def is_image_refusal(text: str) -> bool:
     """True when the model says it cannot see the image instead of describing it."""
     return REFUSAL_RE.search(text) is not None
+
+
+def caption_is_usable(text: str) -> bool:
+    """True when a sampled caption is English and actually tries to describe the image."""
+    stripped = text.strip()
+    return bool(stripped) and not contains_non_english_script(stripped) and not is_image_refusal(stripped)
 
 
 def repetition_ratio(tokens: list[str]) -> float:

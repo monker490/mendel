@@ -51,7 +51,7 @@ Each of the 8 descriptions is scored on its own. The image is the same for the w
 
 **English.** On a full GPU run, the frozen judge reads the image and the description and returns clarity, fluency, and coherence from 1 to 10. Those three numbers are averaged and scaled to `[0, 1]`. The judge is told to score language only, not whether the description matches the image.
 
-If the judge is skipped, a local English heuristic is used instead. That heuristic checks word count, Latin script, repetition, and whether the text looks like sentences. Any non-Latin letters, including a few Chinese characters inside an otherwise English sentence, score 0. A reply that says the model cannot see the image also scores 0. Sampling itself is limited to Latin tokens, so the policy cannot switch into Chinese mid-caption. The user prompt stays `Describe what you see.`
+If the judge is skipped, a local English heuristic is used instead. That heuristic checks word count, Latin script, repetition, and whether the text looks like sentences. Any non-Latin letters, including a few Chinese characters inside an otherwise English sentence, score 0. A reply that says the model cannot see the image also scores 0. Sampling itself is limited to Latin tokens, and a mixed-script or refusal caption is resampled, so the policy cannot switch into Chinese mid-caption. The user prompt stays `Describe what you see.`
 
 **English gate.** If English is below `0.55`, the description is gated. Cycle and precision are then set to 0. A description has to be readable English before visual match or claim precision can help it.
 

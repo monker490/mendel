@@ -8,7 +8,7 @@ from mendel.baseline import require_train_stack
 from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
-from mendel.english import heuristic_english_score
+from mendel.english import caption_is_usable, heuristic_english_score
 from mendel.generate import latin_logits_processor
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
@@ -131,15 +131,22 @@ class PolicyTrainer:
         # One caption at a time so a 24 GB GPU can hold the vision activations.
         with torch.no_grad():
             for _ in range(n):
-                output_ids = self.model.generate(
-                    **inputs,
-                    max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                    do_sample=True,
-                    temperature=float(self.grpo_cfg.get("temperature", 0.9)),
-                    logits_processor=self._latin_processor,
-                )
-                text = self.processor.decode(output_ids[0][prompt_len:], skip_special_tokens=True)
-                captions.append(text.strip())
+                text = ""
+                # Byte-level tokens can still assemble Chinese, so resample bad captions.
+                for _attempt in range(4):
+                    output_ids = self.model.generate(
+                        **inputs,
+                        max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                        do_sample=True,
+                        temperature=float(self.grpo_cfg.get("temperature", 0.9)),
+                        logits_processor=self._latin_processor,
+                    )
+                    text = self.processor.decode(
+                        output_ids[0][prompt_len:], skip_special_tokens=True
+                    ).strip()
+                    if caption_is_usable(text):
+                        break
+                captions.append(text)
         torch.cuda.empty_cache()
         return captions
 
@@ -152,16 +159,21 @@ class PolicyTrainer:
             self.device
         )
         self.model.eval()
-        with torch.no_grad():
-            output_ids = self.model.generate(
-                **inputs,
-                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                logits_processor=self._latin_processor,
-            )
         prompt_len = inputs["input_ids"].shape[1]
-        return self.processor.decode(
-            output_ids[0, prompt_len:], skip_special_tokens=True
-        ).strip()
+        with torch.no_grad():
+            text = ""
+            for _attempt in range(4):
+                output_ids = self.model.generate(
+                    **inputs,
+                    max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                    logits_processor=self._latin_processor,
+                )
+                text = self.processor.decode(
+                    output_ids[0, prompt_len:], skip_special_tokens=True
+                ).strip()
+                if caption_is_usable(text):
+                    break
+        return text
 
     def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
         import torch

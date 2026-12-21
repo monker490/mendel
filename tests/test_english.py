@@ -1,4 +1,4 @@
-from mendel.english import heuristic_english_score
+from mendel.english import caption_is_usable, heuristic_english_score
 
 
 def test_coherent_english_passes() -> None:
@@ -29,6 +29,18 @@ def test_mixed_chinese_fails_even_when_mostly_english() -> None:
         "carved into the surface, possibly deities or mythical creatures."
     )
     assert heuristic_english_score(text) == 0.0
+
+
+def test_caption_is_usable_rejects_mixed_script_and_refusals() -> None:
+    good = "A seated marble figure rests on a stone base. The surface is pale and the left arm is missing."
+    mixed = "The vase engravings depict classical神话ological scenes with several carved figures."
+    refusal = "I'm sorry, but I can't see any image to describe in your message."
+    assert heuristic_english_score(
+        "I'm sorry, but I can't see any image to describe in your message. Please wait."
+    ) == 0.0
+    assert caption_is_usable(good) is True
+    assert caption_is_usable(mixed) is False
+    assert caption_is_usable(refusal) is False
 
 
 def test_image_refusal_fails() -> None:
