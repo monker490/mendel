@@ -67,7 +67,7 @@ Actual smoke run:
 python -m mendel vast-train --debug --max-steps 8 --yes
 ```
 
-The remote machine clones the current git branch, unless `--ref` is set. Hugging Face credentials are copied over SSH and are not printed. If the job fails, logs are still copied locally and the instance is destroyed. Results go to the private Hugging Face repo `aryslansid/mendel-paper1` and `outputs/paper1/vast-<instance>/`. The first smoke leaves CycleCap and the judge off. Use `--full-reward` only on a GPU with enough memory.
+The remote machine clones the current git branch, unless `--ref` is set. Hugging Face credentials are copied over SSH and are not printed. If the job fails, logs are still copied locally and the instance is destroyed. Results go to the private Hugging Face repo `aryslansid/mendel-paper1` and `outputs/paper1/vast-<instance>/`. The first smoke leaves CycleCap and the judge off. Use `--full-reward` only after this Hugging Face account can download `stabilityai/stable-diffusion-3-medium-diffusers`, and only on a GPU with enough memory.
 
 ## Current status
 

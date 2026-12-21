@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from mendel.config import load_config
+from mendel.hub import require_training_models
+
 ROOT = Path(__file__).resolve().parents[2]
 VAST_CANDIDATES = [
     "vastai",
@@ -340,6 +343,12 @@ def destroy_instance(instance_id: int) -> None:
 def run_vast_train(args: Any) -> dict[str, Any]:
     if not args.ref:
         args.ref = current_git_ref()
+    require_training_models(
+        load_config(args.config),
+        debug=bool(args.debug),
+        skip_cycle=bool(args.skip_cycle),
+        skip_judge=bool(args.skip_judge),
+    )
     needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
     # CycleCap keeps SD3 and DreamSim resident, and the judge keeps a 7B VLM resident.
     min_gpu_ram = 64.0 if needs_large_gpu else 24.0

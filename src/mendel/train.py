@@ -10,6 +10,7 @@ from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
 from mendel.english import caption_is_usable, heuristic_english_score
 from mendel.generate import latin_logits_processor
+from mendel.hub import require_training_models
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
 from mendel.policy_loss import grpo_clip_loss, weighted_reward
@@ -336,6 +337,9 @@ def train_paper1(
     reward_cfg = reward_config_from_yaml(cfg)
     grpo_cfg = dict(cfg["grpo"])
     model_name = cfg["debug_policy_model"] if debug else cfg["policy_model"]
+    require_training_models(
+        cfg, debug=debug, skip_cycle=skip_cycle, skip_judge=skip_judge
+    )
     device = "cuda"
 
     train_path = Path(train_manifest)

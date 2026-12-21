@@ -68,6 +68,20 @@ if not torch.__version__.startswith("2.4"):
 if not torch.cuda.is_available():
     raise SystemExit("CUDA disappeared after pip install")
 PY
+python - <<'PY'
+import os
+from mendel.config import load_config
+from mendel.hub import require_training_models
+
+cfg = load_config(os.environ.get("MENDEL_CONFIG", "configs/paper1.yaml"))
+require_training_models(
+    cfg,
+    debug=os.environ.get("MENDEL_DEBUG", "1") == "1",
+    skip_cycle=os.environ.get("MENDEL_SKIP_CYCLE", "1") == "1",
+    skip_judge=os.environ.get("MENDEL_SKIP_JUDGE", "1") == "1",
+)
+print("model access ok", flush=True)
+PY
 
 python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
 python -m mendel prepare-pilot --config "$CONFIG"
