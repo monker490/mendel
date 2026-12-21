@@ -160,13 +160,16 @@ def created_instance_id(payload: Any) -> int:
     raise RuntimeError("Vast create did not return an instance id")
 
 
-def instance_status(payload: dict[str, Any]) -> str:
-    if "actual_status" in payload or "status" in payload:
-        return str(payload.get("actual_status") or payload.get("status") or "")
+def instance_payload(payload: dict[str, Any]) -> dict[str, Any]:
     nested = payload.get("instance") or payload.get("instances")
-    if isinstance(nested, dict):
-        return str(nested.get("actual_status") or nested.get("status") or "")
-    return ""
+    if isinstance(nested, dict) and "actual_status" not in payload and "status" not in payload:
+        return nested
+    return payload
+
+
+def instance_status(payload: dict[str, Any]) -> str:
+    data = instance_payload(payload)
+    return str(data.get("actual_status") or data.get("status") or "")
 
 
 def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]:
@@ -175,7 +178,7 @@ def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]
     while time.time() < deadline:
         last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
         status = instance_status(last)
-        detail = str(last.get("status_msg") or "").strip().splitlines()
+        detail = str(instance_payload(last).get("status_msg") or "").strip().splitlines()
         suffix = f" ({detail[-1][:160]})" if detail else ""
         print(f"instance {instance_id} status: {status}{suffix}", flush=True)
         if status == "running":

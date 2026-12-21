@@ -7,6 +7,7 @@ from mendel.vast_job import (
     created_instance_id,
     current_git_ref,
     gpu_ram_gb,
+    instance_payload,
     instance_status,
     offer_ok,
     parse_ssh_url,
@@ -78,6 +79,7 @@ def test_parse_ssh_url_supports_vast_forms() -> None:
 def test_instance_status_reads_nested_payload() -> None:
     assert instance_status({"actual_status": "running"}) == "running"
     assert instance_status({"instance": {"status": "loading"}}) == "loading"
+    assert instance_payload({"instance": {"status_msg": "pulling image"}})["status_msg"] == "pulling image"
 
 
 def test_created_instance_id_reads_contract() -> None:

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from mendel.data import load_rgb, read_jsonl, write_jsonl
-from mendel.generate import latin_logits_processor
+from mendel.generate import latin_logits_processor, trim_completion_ids
 
 
 def require_train_stack() -> None:
@@ -36,8 +36,13 @@ def generate_caption(model: Any, processor: Any, image_path: str, prompt: str, d
         max_new_tokens=220,
         logits_processor=latin_logits_processor(processor.tokenizer),
     )
-    trimmed = output_ids[:, inputs["input_ids"].shape[1] :]
-    return processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
+    tokenizer = processor.tokenizer
+    completion_ids = trim_completion_ids(
+        [int(token_id) for token_id in output_ids[0, inputs["input_ids"].shape[1] :].tolist()],
+        eos_id=tokenizer.eos_token_id,
+        pad_id=tokenizer.pad_token_id,
+    )
+    return processor.decode(completion_ids, skip_special_tokens=True).strip()
 
 
 def run_baseline(
