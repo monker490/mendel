@@ -97,6 +97,11 @@ def download_image(url: str, dest: Path, timeout: int = 60) -> Path:
     return dest
 
 
-def load_rgb(path: Path) -> Image.Image:
+MAX_IMAGE_SIDE = 1280
+
+
+def load_rgb(path: Path, max_side: int = MAX_IMAGE_SIDE) -> Image.Image:
     with Image.open(path) as image:
-        return image.convert("RGB")
+        rgb = image.convert("RGB")
+    rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    return rgb

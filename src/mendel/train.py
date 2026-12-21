@@ -76,7 +76,11 @@ class PolicyTrainer:
         self.skip_judge = skip_judge
         self._image_path: str | None = None
         self._image = None
-        self.processor = AutoProcessor.from_pretrained(model_name)
+        self.processor = AutoProcessor.from_pretrained(
+            model_name,
+            min_pixels=256 * 28 * 28,
+            max_pixels=1280 * 28 * 28,
+        )
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
         lora = LoraConfig(
@@ -116,19 +120,19 @@ class PolicyTrainer:
         )
         n = int(self.grpo_cfg["num_generations"])
         self.model.eval()
-        with torch.no_grad():
-            output_ids = self.model.generate(
-                **inputs,
-                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                do_sample=True,
-                temperature=float(self.grpo_cfg.get("temperature", 0.9)),
-                num_return_sequences=n,
-            )
         prompt_len = inputs["input_ids"].shape[1]
         captions = []
-        for row in output_ids:
-            text = self.processor.decode(row[prompt_len:], skip_special_tokens=True)
-            captions.append(text.strip())
+        # One caption at a time so a 24 GB GPU can hold the vision activations.
+        with torch.no_grad():
+            for _ in range(n):
+                output_ids = self.model.generate(
+                    **inputs,
+                    max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                    do_sample=True,
+                    temperature=float(self.grpo_cfg.get("temperature", 0.9)),
+                )
+                text = self.processor.decode(output_ids[0][prompt_len:], skip_special_tokens=True)
+                captions.append(text.strip())
         return captions
 
     def greedy_caption(self, record: dict[str, Any]) -> str:

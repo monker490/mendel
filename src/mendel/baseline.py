@@ -47,7 +47,11 @@ def run_baseline(
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    processor = AutoProcessor.from_pretrained(model_name)
+    processor = AutoProcessor.from_pretrained(
+        model_name,
+        min_pixels=256 * 28 * 28,
+        max_pixels=1280 * 28 * 28,
+    )
     model = AutoModelForImageTextToText.from_pretrained(model_name).to(device)
     model.eval()
 

@@ -78,7 +78,11 @@ class JudgeScorer:
         import torch
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
-        self._processor = AutoProcessor.from_pretrained(self.model_name)
+        self._processor = AutoProcessor.from_pretrained(
+            self.model_name,
+            min_pixels=256 * 28 * 28,
+            max_pixels=1280 * 28 * 28,
+        )
         dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
         self._model = AutoModelForImageTextToText.from_pretrained(
             self.model_name,
