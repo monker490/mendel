@@ -105,6 +105,18 @@ class PolicyTrainer:
             lr=float(grpo_cfg["learning_rate"]),
         )
 
+    def _eval_mode(self) -> None:
+        self.model.eval()
+
+    def _update_mode(self) -> None:
+        import torch
+
+        # Qwen checkpointing only runs in train mode. Keep dropout off so GRPO ratios stay stable.
+        self.model.train()
+        for module in self.model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.eval()
+
     def _prompt_text(self, image: Any, prompt: str) -> str:
         return self.processor.apply_chat_template(
             _messages(image, prompt),
@@ -128,7 +140,7 @@ class PolicyTrainer:
             self.device
         )
         n = int(self.grpo_cfg["num_generations"])
-        self.model.eval()
+        self._eval_mode()
         prompt_len = inputs["input_ids"].shape[1]
         captions = []
         self._sampled_captions = []
@@ -172,7 +184,7 @@ class PolicyTrainer:
         inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
             self.device
         )
-        self.model.eval()
+        self._eval_mode()
         prompt_len = inputs["input_ids"].shape[1]
         tokenizer = self.processor.tokenizer
         with torch.no_grad():
@@ -326,7 +338,7 @@ class PolicyTrainer:
             )
 
         # Dropout must stay off for both old and new logprobs, or the GRPO ratio is noise.
-        self.model.eval()
+        self._update_mode()
         with torch.no_grad():
             old = self.completion_logprobs(record, captions).detach()
         torch.cuda.empty_cache()
@@ -346,6 +358,7 @@ class PolicyTrainer:
             new_values.append(float(new_logprob.detach().cpu()))
             loss_value += float(caption_loss.detach().cpu())
         self.optimizer.step()
+        self._eval_mode()
         new = torch.tensor(new_values, device=old.device, dtype=old.dtype)
         loss = torch.tensor(loss_value, device=old.device, dtype=old.dtype)
 
