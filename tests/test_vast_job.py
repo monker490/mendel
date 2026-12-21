@@ -10,6 +10,7 @@ from mendel.vast_job import (
     parse_ssh_url,
     pick_offer,
     remote_env_file,
+    remote_job_timeout_s,
     scp_base,
     ssh_capture,
     ssh_run,
@@ -137,3 +138,10 @@ def test_ssh_capture_retries_until_success(monkeypatch) -> None:
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
     assert ssh_capture(Path("id_ed25519"), "root", "127.0.0.1", "22", "echo DONE") == "DONE\n"
     assert calls["n"] == 3
+
+
+def test_remote_job_timeout_is_longer_for_full_runs() -> None:
+    smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
+    full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
+    assert remote_job_timeout_s(smoke) == 3 * 3600
+    assert remote_job_timeout_s(full) == 24 * 3600

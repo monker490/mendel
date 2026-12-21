@@ -176,7 +176,7 @@ def main(argv: list[str] | None = None) -> None:
     }
     try:
         commands[args.command](rest)
-    except RuntimeError as exc:
+    except (RuntimeError, TimeoutError) as exc:
         raise SystemExit(str(exc)) from exc
 
 

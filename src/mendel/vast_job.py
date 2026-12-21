@@ -280,6 +280,13 @@ def ssh_capture(
     raise RuntimeError(f"ssh command failed after retries: {last_error.strip()}")
 
 
+def remote_job_timeout_s(args: Any) -> int:
+    """Smoke jobs get 3 hours. Full CycleCap or paper runs get a day."""
+    if bool(args.debug) and bool(args.skip_cycle) and bool(args.skip_judge):
+        return 3 * 3600
+    return 24 * 3600
+
+
 def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> None:
     repo = shlex.quote(args.repo)
     ref = shlex.quote(args.ref)
@@ -301,19 +308,28 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         stdin=remote_env_file(args),
     )
     print("starting remote training job", flush=True)
-    ssh_run(
-        key,
-        user,
-        host,
-        port,
+    start = (
         "set -euo pipefail; sed -i 's/\\r$//' /workspace/job.env; "
         "mkdir -p /workspace/job; "
         "nohup bash -lc 'set -a; source /workspace/job.env; set +a; "
         "bash /workspace/mendel/scripts/gpu_job.sh; status=$?; "
         "rm -f /workspace/job.env; echo $status > /workspace/job/EXIT; exit $status' "
-        ">/workspace/job/nohup.out 2>&1 & echo $! > /workspace/job/pid",
+        ">/workspace/job/nohup.out 2>&1 & echo $! > /workspace/job/pid"
     )
-    wait_for_remote_job(key, user, host, port)
+    try:
+        ssh_run(key, user, host, port, start)
+    except subprocess.CalledProcessError:
+        started = ssh_capture(
+            key,
+            user,
+            host,
+            port,
+            "if [ -f /workspace/job/pid ]; then echo STARTED; else echo MISSING; fi",
+        ).strip()
+        if started != "STARTED":
+            raise
+        print("ssh dropped after the remote job started; waiting for it to finish", flush=True)
+    wait_for_remote_job(key, user, host, port, timeout_s=remote_job_timeout_s(args))
 
 
 def wait_for_remote_job(
