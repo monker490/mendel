@@ -455,8 +455,8 @@ def copy_results(
         (f"{user}@{host}:/workspace/mendel/outputs/paper1/train/.", local_dir),
         (f"{user}@{host}:/workspace/job", local_dir / "job"),
     ]
-    copied = True
-    for src, dst in copies:
+    train_copied = False
+    for index, (src, dst) in enumerate(copies):
         dst.parent.mkdir(parents=True, exist_ok=True)
         completed = None
         last_error = ""
@@ -472,9 +472,10 @@ def copy_results(
             last_error = (completed.stderr or completed.stdout or "").strip()
             time.sleep(5)
         if last_error:
-            copied = False
             print(f"copy failed for {src}: {last_error}", flush=True)
-    return copied
+        elif index == 0:
+            train_copied = True
+    return train_copied or (local_dir / "metrics.jsonl").exists()
 
 
 def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | None:
@@ -574,6 +575,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     finally:
         if instance_id is not None and ssh_ready and local_dir is not None:
             copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+            if not copied and (local_dir / "metrics.jsonl").exists():
+                copied = True
             if not copied:
                 has_results = remote_has_results(key, user, host, port)
                 keep_for_copy = has_results is not False

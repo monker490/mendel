@@ -204,6 +204,31 @@ def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> No
     assert copied is False
 
 
+def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+            self.stdout = ""
+            self.stderr = "" if code == 0 else "Connection closed"
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        return Result(0 if "outputs/paper1/train" in src else 1)
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    local_dir = tmp_path / "vast-67056362"
+    copied = copy_results(
+        67056362,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is True
+
+
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
     full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
