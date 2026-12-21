@@ -45,7 +45,7 @@ python -m pip install \
   "peft==0.14.0" \
   "diffusers==0.32.2" \
   "dreamsim==0.2.1" \
-  "huggingface_hub==0.27.1" \
+  "huggingface_hub==0.30.2" \
   "datasets==3.2.0" \
   "ipywidgets==8.1.5" \
   "pyarrow==18.1.0" \
