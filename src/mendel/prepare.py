@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from mendel.data import download_image, read_jsonl, write_jsonl
 
 
@@ -22,7 +24,11 @@ def materialize_records(
         if limit is not None and len(prepared) >= limit:
             break
         object_id = int(record["object_id"])
-        path = download_image(record["image_url"], local_image_path(image_dir, object_id))
+        try:
+            path = download_image(record["image_url"], local_image_path(image_dir, object_id))
+        except (requests.RequestException, OSError) as exc:
+            print(f"skip {object_id}: {exc}", flush=True)
+            continue
         prepared.append(
             {
                 "object_id": object_id,

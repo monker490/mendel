@@ -25,6 +25,7 @@ cd "$ROOT"
 mkdir -p "$OUT" /workspace/job
 exec > >(tee -a /workspace/job/run.log) 2>&1
 
+export PYTHONUNBUFFERED=1
 echo "gpu job start: $(date -u +%FT%TZ)"
 nvidia-smi
 if [[ -n "$HUB_REPO" && -z "$HF_TOKEN" ]]; then
