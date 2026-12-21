@@ -154,6 +154,12 @@ def ensure_ssh_key() -> Path:
     return key
 
 
+def created_instance_id(payload: Any) -> int:
+    if isinstance(payload, dict) and payload.get("new_contract") is not None:
+        return int(payload["new_contract"])
+    raise RuntimeError("Vast create did not return an instance id")
+
+
 def instance_status(payload: dict[str, Any]) -> str:
     if "actual_status" in payload or "status" in payload:
         return str(payload.get("actual_status") or payload.get("status") or "")
@@ -504,26 +510,28 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         return plan
 
     key = ensure_ssh_key()
-    created = parse_json(
-        run_vast(
-            [
-                "create",
-                "instance",
-                str(offer["id"]),
-                "--image",
-                "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-                "--disk",
-                str(int(min_disk)),
-                "--ssh",
-                "--direct",
-            ]
-        )
-    )
-    instance_id = int(created["new_contract"])
-    local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+    instance_id: int | None = None
+    local_dir: Path | None = None
     job_error: Exception | None = None
     user = host = port = ""
     try:
+        created = parse_json(
+            run_vast(
+                [
+                    "create",
+                    "instance",
+                    str(offer["id"]),
+                    "--image",
+                    "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                    "--disk",
+                    str(int(min_disk)),
+                    "--ssh",
+                    "--direct",
+                ]
+            )
+        )
+        instance_id = created_instance_id(created)
+        local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
         wait_for_instance(instance_id)
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
         user, host, port = parse_ssh_url(ssh_url)
@@ -533,12 +541,14 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         job_error = exc
         print(f"job failed: {exc}", flush=True)
     finally:
-        if user and host and port:
+        if instance_id is not None and user and host and port and local_dir is not None:
             copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
-        if not args.keep_instance:
+        if instance_id is not None and not args.keep_instance:
             destroy_instance(instance_id)
-    plan["instance_id"] = instance_id
-    plan["local_results"] = str(local_dir)
+    if instance_id is not None:
+        plan["instance_id"] = instance_id
+    if local_dir is not None:
+        plan["local_results"] = str(local_dir)
     if job_error is not None:
         raise job_error
     return plan

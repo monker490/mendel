@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mendel.vast_job import (
+    created_instance_id,
     current_git_ref,
     gpu_ram_gb,
     instance_status,
@@ -77,6 +78,16 @@ def test_parse_ssh_url_supports_vast_forms() -> None:
 def test_instance_status_reads_nested_payload() -> None:
     assert instance_status({"actual_status": "running"}) == "running"
     assert instance_status({"instance": {"status": "loading"}}) == "loading"
+
+
+def test_created_instance_id_reads_contract() -> None:
+    assert created_instance_id({"new_contract": 67056362}) == 67056362
+    try:
+        created_instance_id({"success": True})
+    except RuntimeError as exc:
+        assert "instance id" in str(exc)
+    else:
+        raise AssertionError("expected missing instance id to fail")
 
 
 def test_current_git_ref_is_a_branch_name() -> None:
