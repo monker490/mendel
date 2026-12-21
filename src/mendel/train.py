@@ -277,19 +277,32 @@ class PolicyTrainer:
         stats["loss"] = float(loss.detach().cpu())
         return stats
 
-    def evaluate(self, records: list[dict[str, Any]]) -> dict[str, float]:
+    def evaluate(self, records: list[dict[str, Any]]) -> dict[str, Any]:
         if not records:
-            return {"val_reward": 0.0, "val_english_pass": 0.0}
+            return {"val_reward": 0.0, "val_english_pass": 0.0, "val_captions": []}
         rewards = []
         passes = []
+        captions = []
         for record in records:
             caption = self.greedy_caption(record)
             scored, _, group_reward = self.score(record, [caption])
             rewards.append(group_reward)
             passes.append(0.0 if scored[0].gated else 1.0)
+            captions.append(
+                {
+                    "object_id": record.get("object_id"),
+                    "caption": caption,
+                    "english": scored[0].english,
+                    "cycle": scored[0].cycle,
+                    "precision": scored[0].precision,
+                    "gated": scored[0].gated,
+                    "reward": group_reward,
+                }
+            )
         return {
             "val_reward": float(sum(rewards) / len(rewards)),
             "val_english_pass": float(sum(passes) / len(passes)),
+            "val_captions": captions,
         }
 
     def save(self, out_dir: Path) -> None:
@@ -374,7 +387,11 @@ def train_paper1(
     def log_fn(row: dict[str, Any]) -> None:
         with metrics_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=True) + "\n")
-        printable = {key: row[key] for key in row if key not in {"captions", "advantages"}}
+        printable = {
+            key: row[key]
+            for key in row
+            if key not in {"captions", "advantages", "val_captions"}
+        }
         print(json.dumps(printable), flush=True)
         captions = row.get("captions") or []
         advantages = row.get("advantages") or []
@@ -384,10 +401,18 @@ def train_paper1(
                 best_index = max(range(len(captions)), key=lambda i: float(advantages[i]))
             preview = str(captions[best_index]).replace("\n", " ")[:160]
             print(f"  caption: {preview}", flush=True)
+        val_captions = row.get("val_captions") or []
+        if val_captions:
+            preview = str(val_captions[0].get("caption", "")).replace("\n", " ")[:160]
+            print(f"  val caption: {preview}", flush=True)
         if "val_reward" in row:
             trainer.save(out_path / "last")
             if row.get("best_val_reward") == row.get("val_reward"):
                 trainer.save(out_path / "best")
+
+    start_metrics = trainer.evaluate(val_records)
+    trainer.save(out_path / "start")
+    log_fn({"step": 0, "stop_reason": "start", **start_metrics})
 
     result = run_training_loop(
         train_records,

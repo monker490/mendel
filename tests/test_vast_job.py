@@ -49,10 +49,21 @@ def test_pick_offer_skips_old_or_slow_machines() -> None:
             "dph_total": 0.24,
             "rentable": True,
         },
+        {
+            "id": 4,
+            "gpu_name": "CMP 170HX",
+            "gpu_ram": 65536,
+            "disk_space": 200,
+            "inet_down": 400,
+            "compute_cap": 800,
+            "dph_total": 0.20,
+            "rentable": True,
+        },
     ]
     chosen = pick_offer(offers, min_gpu_ram=24, min_disk=60)
     assert chosen["id"] == 3
     assert offer_ok(offers[0], min_gpu_ram=24, min_disk=60) is False
+    assert offer_ok(offers[3], min_gpu_ram=24, min_disk=60) is False
 
 
 def test_parse_ssh_url_supports_vast_forms() -> None:

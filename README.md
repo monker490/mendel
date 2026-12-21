@@ -49,7 +49,7 @@ GRPO samples descriptions, scores them, and updates LoRA weights from group adva
 python -m mendel train --config configs/paper1.yaml --debug --max-steps 8
 ```
 
-The job writes `outputs/paper1/train/metrics.jsonl`, `best/`, `last/`, and `final/`. It stops on stalled validation reward, English collapse, or `max_steps`. `--push-to-hub aryslansid/mendel-paper1` uploads the best checkpoint plus the run metrics.
+The job writes `outputs/paper1/train/metrics.jsonl`, `start/`, `best/`, `last/`, and `final/`. It scores validation once before training, then stops on stalled validation reward, English collapse, or `max_steps`. `--push-to-hub aryslansid/mendel-paper1` uploads the best checkpoint plus the run metrics.
 
 ## Automated Vast GPU job
 

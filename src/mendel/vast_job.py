@@ -61,6 +61,7 @@ def offer_ok(offer: dict[str, Any], *, min_gpu_ram: float, min_disk: float) -> b
         and float(offer.get("inet_down") or 0) >= 100
         and int(offer.get("compute_cap") or 0) >= 800
         and bool(offer.get("rentable", True))
+        and "CMP" not in str(offer.get("gpu_name") or "").upper()
     )
 
 
@@ -340,7 +341,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     if not args.ref:
         args.ref = current_git_ref()
     needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
-    min_gpu_ram = 48.0 if needs_large_gpu else 24.0
+    # CycleCap keeps SD3 and DreamSim resident, and the judge keeps a 7B VLM resident.
+    min_gpu_ram = 64.0 if needs_large_gpu else 24.0
     min_disk = 100.0 if not args.skip_cycle else 80.0
     offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
