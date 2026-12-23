@@ -136,15 +136,29 @@ def current_git_sha() -> str:
     ).strip()
 
 
-def require_remote_ref(ref: str, *, require_head: bool) -> None:
+def remote_ref_sha(ref: str) -> str:
     listed = subprocess.check_output(
-        ["git", "ls-remote", "origin", f"refs/heads/{ref}"],
+        ["git", "ls-remote", "origin", ref],
         cwd=ROOT,
         text=True,
     ).strip()
     if not listed:
-        raise RuntimeError(f"origin has no branch {ref}; push it before renting a GPU")
-    remote_sha = listed.split()[0]
+        raise RuntimeError(f"origin has no branch or tag {ref}; push it before renting a GPU")
+    matches: dict[str, str] = {}
+    fallback = ""
+    for line in listed.splitlines():
+        sha, name = line.split()[:2]
+        matches[name] = sha
+        if not fallback:
+            fallback = sha
+    for name in (f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}", ref):
+        if name in matches:
+            return matches[name]
+    return fallback
+
+
+def require_remote_ref(ref: str, *, require_head: bool) -> None:
+    remote_sha = remote_ref_sha(ref)
     if require_head and remote_sha != current_git_sha():
         raise RuntimeError(
             f"local HEAD is not origin/{ref}; push this branch before renting a GPU"
@@ -528,7 +542,7 @@ def copy_results(
             print(f"copy failed for {src}: {last_error}", flush=True)
         elif index == 0:
             train_copied = True
-    return train_copied
+    return train_copied and (local_dir / "metrics.jsonl").exists()
 
 
 def local_failed_without_results(local_dir: Path) -> bool:

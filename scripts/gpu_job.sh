@@ -47,11 +47,13 @@ transformers_pin="transformers==4.51.3"
 accelerate_pin="accelerate==1.2.1"
 peft_pin="peft==0.14.0"
 hub_pin="huggingface_hub==0.30.2"
+tokenizers_pin=""
 if [[ "${MENDEL_DEBUG}" != "1" ]]; then
   transformers_pin="transformers==4.57.1"
   accelerate_pin="accelerate==1.10.1"
   peft_pin="peft==0.18.0"
   hub_pin="huggingface_hub==0.34.4"
+  tokenizers_pin="tokenizers==0.22.1"
 fi
 pkgs=(
   "$transformers_pin"
@@ -59,6 +61,11 @@ pkgs=(
   "$peft_pin"
   "$hub_pin"
   "datasets==3.2.0"
+)
+if [[ -n "$tokenizers_pin" ]]; then
+  pkgs+=("$tokenizers_pin")
+fi
+pkgs+=(
   "ipywidgets==8.1.5"
   "pyarrow==18.1.0"
   "numpy==1.26.4"

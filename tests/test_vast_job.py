@@ -248,7 +248,12 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
 
     def fake_run(command, capture_output, text):
         src = command[-2]
-        return Result(0 if "outputs/paper1/train" in src else 1)
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            dst.mkdir(parents=True, exist_ok=True)
+            (dst / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+            return Result(0)
+        return Result(1)
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
@@ -262,6 +267,51 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
         port="22",
     )
     assert copied is True
+
+
+def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+            self.stdout = ""
+            self.stderr = "" if code == 0 else "Connection closed"
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            dst.mkdir(parents=True, exist_ok=True)
+            return Result(0)
+        return Result(1)
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    copied = copy_results(
+        67056362,
+        tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
+def test_remote_ref_sha_prefers_branch_then_peeled_tag(monkeypatch) -> None:
+    from mendel.vast_job import remote_ref_sha
+
+    def fake_ls_remote(command, cwd, text):
+        assert command[:3] == ["git", "ls-remote", "origin"]
+        ref = command[3]
+        if ref == "paper1-smoke-fixes":
+            return "aaa111\trefs/heads/paper1-smoke-fixes\n"
+        if ref == "v1.0":
+            return "tagobj\trefs/tags/v1.0\ncommit1\trefs/tags/v1.0^{}\n"
+        return ""
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.check_output", fake_ls_remote)
+    assert remote_ref_sha("paper1-smoke-fixes") == "aaa111"
+    assert remote_ref_sha("v1.0") == "commit1"
 
 
 def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
