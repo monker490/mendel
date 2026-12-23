@@ -35,12 +35,19 @@ def test_caption_is_usable_rejects_mixed_script_and_refusals() -> None:
     good = "A seated marble figure rests on a stone base. The surface is pale and the left arm is missing."
     mixed = "The vase engravings depict classical神话ological scenes with several carved figures."
     refusal = "I'm sorry, but I can't see any image to describe in your message."
+    asked = "I do not see any visual image displayed in this instruction. Can you please provide an image for me to describe?"
+    descriptive = (
+        "The painter wanted to provide an image of daily life. "
+        "A seated marble figure rests on a stone base with a missing left arm."
+    )
     assert heuristic_english_score(
         "I'm sorry, but I can't see any image to describe in your message. Please wait."
     ) == 0.0
     assert caption_is_usable(good) is True
     assert caption_is_usable(mixed) is False
     assert caption_is_usable(refusal) is False
+    assert caption_is_usable(asked) is False
+    assert caption_is_usable(descriptive) is True
 
 
 def test_image_refusal_fails() -> None:

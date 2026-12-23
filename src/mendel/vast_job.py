@@ -128,6 +128,29 @@ def current_git_ref() -> str:
     return ref
 
 
+def current_git_sha() -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+
+
+def require_remote_ref(ref: str, *, require_head: bool) -> None:
+    listed = subprocess.check_output(
+        ["git", "ls-remote", "origin", f"refs/heads/{ref}"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    if not listed:
+        raise RuntimeError(f"origin has no branch {ref}; push it before renting a GPU")
+    remote_sha = listed.split()[0]
+    if require_head and remote_sha != current_git_sha():
+        raise RuntimeError(
+            f"local HEAD is not origin/{ref}; push this branch before renting a GPU"
+        )
+
+
 def ensure_ssh_key() -> Path:
     ssh_dir = Path.home() / ".ssh"
     ssh_dir.mkdir(parents=True, exist_ok=True)
@@ -158,6 +181,36 @@ def created_instance_id(payload: Any) -> int:
     if isinstance(payload, dict) and payload.get("new_contract") is not None:
         return int(payload["new_contract"])
     raise RuntimeError("Vast create did not return an instance id")
+
+
+def instance_ids(payload: Any) -> set[int]:
+    rows = payload
+    if isinstance(payload, dict):
+        rows = payload.get("instances") or payload.get("results") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+    ids: set[int] = set()
+    if isinstance(rows, list):
+        for item in rows:
+            if isinstance(item, dict) and item.get("id") is not None:
+                ids.add(int(item["id"]))
+    return ids
+
+
+def current_instance_ids() -> set[int]:
+    return instance_ids(parse_json(run_vast(["show", "instances"])))
+
+
+def recover_created_instance_id(payload: Any, before: set[int]) -> int:
+    try:
+        return created_instance_id(payload)
+    except (RuntimeError, TypeError, ValueError):
+        new_ids = current_instance_ids() - before
+        if len(new_ids) == 1:
+            recovered = next(iter(new_ids))
+            print(f"recovered Vast instance id {recovered} after create", flush=True)
+            return recovered
+        raise
 
 
 def instance_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -519,6 +572,8 @@ def destroy_instance(instance_id: int) -> None:
 def run_vast_train(args: Any) -> dict[str, Any]:
     if not args.ref:
         args.ref = current_git_ref()
+    if args.yes:
+        require_remote_ref(str(args.ref), require_head=str(args.ref) == current_git_ref())
     require_training_models(
         load_config(args.config),
         debug=bool(args.debug),
@@ -558,23 +613,34 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     copied = False
     ssh_ready = False
     keep_for_copy = False
+    before_ids = current_instance_ids()
     try:
-        created = parse_json(
-            run_vast(
-                [
-                    "create",
-                    "instance",
-                    str(offer["id"]),
-                    "--image",
-                    "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-                    "--disk",
-                    str(int(min_disk)),
-                    "--ssh",
-                    "--direct",
-                ]
+        created: Any = None
+        create_error: Exception | None = None
+        try:
+            created = parse_json(
+                run_vast(
+                    [
+                        "create",
+                        "instance",
+                        str(offer["id"]),
+                        "--image",
+                        "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                        "--disk",
+                        str(int(min_disk)),
+                        "--ssh",
+                        "--direct",
+                    ]
+                )
             )
-        )
-        instance_id = created_instance_id(created)
+        except Exception as exc:
+            create_error = exc
+        try:
+            instance_id = recover_created_instance_id(created, before_ids)
+        except Exception:
+            if create_error is not None:
+                raise create_error
+            raise
         local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
         wait_for_instance(instance_id)
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()

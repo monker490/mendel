@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from mendel.vast_job import (
     created_instance_id,
     current_git_ref,
+    instance_ids,
+    recover_created_instance_id,
     gpu_ram_gb,
     instance_payload,
     instance_status,
@@ -93,6 +95,15 @@ def test_created_instance_id_reads_contract() -> None:
         assert "instance id" in str(exc)
     else:
         raise AssertionError("expected missing instance id to fail")
+
+
+def test_recover_created_instance_id_uses_new_instance(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.current_instance_ids",
+        lambda: {11, 67056362},
+    )
+    assert instance_ids([{"id": 11}, {"id": 12}]) == {11, 12}
+    assert recover_created_instance_id({"success": True}, {11}) == 67056362
 
 
 def test_current_git_ref_is_a_branch_name() -> None:

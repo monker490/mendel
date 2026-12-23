@@ -16,7 +16,8 @@ REFUSAL_RE = re.compile(
     r"|don't have (?:any |a )?specific image"
     r"|do not have (?:any |a )?(?:specific )?image"
     r"|no image to describe"
-    r"|provide (?:an |the )?image"
+    r"|please (?:provide|upload) (?:an |the )?image"
+    r"|provide (?:an |the )?image for me"
     r"|upload (?:an |the )?image"
     r")",
     re.IGNORECASE,
