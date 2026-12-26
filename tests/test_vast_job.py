@@ -378,6 +378,8 @@ def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
+    longer = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=200)
     full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
     assert remote_job_timeout_s(smoke) == 3 * 3600
+    assert remote_job_timeout_s(longer) == 30 * 60 + 200 * 3 * 60
     assert remote_job_timeout_s(full) == 24 * 3600

@@ -378,6 +378,30 @@ def ssh_run(
     raise last_error
 
 
+def ssh_capture_bytes(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote: str,
+    *,
+    retries: int = 8,
+) -> bytes:
+    last_error = ""
+    for _attempt in range(retries):
+        completed = subprocess.run(
+            [*ssh_base(key, user, host, port), remote],
+            capture_output=True,
+        )
+        if completed.returncode == 0:
+            stdout = completed.stdout or b""
+            return stdout if isinstance(stdout, bytes) else str(stdout).encode("utf-8")
+        stderr = completed.stderr or b""
+        last_error = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+        time.sleep(5)
+    raise RuntimeError(f"ssh command failed after retries: {last_error.strip()}")
+
+
 def ssh_capture(
     key: Path,
     user: str,
@@ -387,25 +411,21 @@ def ssh_capture(
     *,
     retries: int = 8,
 ) -> str:
-    last_error = ""
-    for _attempt in range(retries):
-        completed = subprocess.run(
-            [*ssh_base(key, user, host, port), remote],
-            capture_output=True,
-        )
-        if completed.returncode == 0:
-            stdout = completed.stdout or b""
-            return stdout.decode("utf-8", "replace") if isinstance(stdout, bytes) else str(stdout)
-        stderr = completed.stderr or b""
-        last_error = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
-        time.sleep(5)
-    raise RuntimeError(f"ssh command failed after retries: {last_error.strip()}")
+    return ssh_capture_bytes(
+        key, user, host, port, remote, retries=retries
+    ).decode("utf-8", "replace")
 
 
 def remote_job_timeout_s(args: Any) -> int:
-    """Smoke jobs get 3 hours. Full CycleCap or paper runs get a day."""
+    """Smoke jobs get 3 hours. Longer debug runs scale with max steps.
+
+    Full CycleCap or paper runs get a day.
+    """
     if bool(args.debug) and bool(args.skip_cycle) and bool(args.skip_judge):
-        return 3 * 3600
+        steps = int(getattr(args, "max_steps", None) or 8)
+        # 30 minutes of setup plus 3 minutes per GRPO step, with a 3 hour floor.
+        scaled = 30 * 60 + steps * 3 * 60
+        return max(3 * 3600, scaled)
     return 24 * 3600
 
 
@@ -472,16 +492,16 @@ def wait_for_remote_job(
     deadline = started + timeout_s
     while time.time() < deadline:
         try:
-            log = ssh_capture(
+            chunk = ssh_capture_bytes(
                 key,
                 user,
                 host,
                 port,
-                "cat /workspace/job/run.log 2>/dev/null || true",
+                f"tail -c +{seen + 1} /workspace/job/run.log 2>/dev/null || true",
             )
-            if len(log) > seen:
-                print(log[seen:], end="", flush=True)
-                seen = len(log)
+            if chunk:
+                print(chunk.decode("utf-8", "replace"), end="", flush=True)
+                seen += len(chunk)
             status = ssh_capture(
                 key,
                 user,
