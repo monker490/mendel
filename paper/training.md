@@ -154,7 +154,7 @@ For each validation image it writes one greedy caption, scores that caption with
 
 Validation does not update weights. It only decides whether to keep going and which checkpoint is best.
 
-The run saves `start/` before training, `last/` on every validation check, and `best/` when the current validation reward equals the best validation reward so far. The untrained start score is the first best, so a later checkpoint is kept only if it beats that start score.
+The run saves `start/` before training, `last/` on every validation check, and `best/` only when that validation step becomes the new best step. The untrained start score is the first best, so a later checkpoint is kept only if it beats that start score by at least `0.005`. A later score that merely ties the current best does not replace `best/`.
 
 ## Stopping
 
