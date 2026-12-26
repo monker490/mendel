@@ -13,6 +13,7 @@ from mendel.config import load_config
 from mendel.hub import require_training_models
 
 ROOT = Path(__file__).resolve().parents[2]
+ACTIVE_INSTANCE_PATH = ROOT / "outputs" / "paper1" / "vast-active.json"
 VAST_CANDIDATES = [
     "vastai",
     str(
@@ -574,6 +575,27 @@ def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | Non
     return status == "YES"
 
 
+def write_active_instance(instance_id: int) -> None:
+    ACTIVE_INSTANCE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVE_INSTANCE_PATH.write_text(
+        json.dumps({"instance_id": int(instance_id)}),
+        encoding="utf-8",
+    )
+
+
+def clear_active_instance(instance_id: int | None = None) -> None:
+    if not ACTIVE_INSTANCE_PATH.exists():
+        return
+    if instance_id is not None:
+        try:
+            saved = json.loads(ACTIVE_INSTANCE_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            saved = {}
+        if int(saved.get("instance_id") or 0) != int(instance_id):
+            return
+    ACTIVE_INSTANCE_PATH.unlink()
+
+
 def destroy_instance(instance_id: int) -> None:
     print(f"destroying instance {instance_id}", flush=True)
     try:
@@ -581,6 +603,7 @@ def destroy_instance(instance_id: int) -> None:
     except RuntimeError as exc:
         if "not found" not in str(exc).lower():
             raise
+    clear_active_instance(instance_id)
 
 
 def run_vast_train(args: Any) -> dict[str, Any]:
@@ -656,6 +679,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
                 raise create_error
             raise
         local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+        write_active_instance(instance_id)
+        print(f"rented Vast instance {instance_id}", flush=True)
         wait_for_instance(instance_id)
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
         user, host, port = parse_ssh_url(ssh_url)
@@ -686,6 +711,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
                         )
         if instance_id is not None and not args.keep_instance and not keep_for_copy:
             destroy_instance(instance_id)
+        elif instance_id is not None and keep_for_copy:
+            write_active_instance(instance_id)
     if instance_id is not None:
         plan["instance_id"] = instance_id
     if local_dir is not None:

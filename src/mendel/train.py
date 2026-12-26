@@ -88,10 +88,6 @@ class PolicyTrainer:
         self._latin_processor = latin_logits_processor(self.processor.tokenizer)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
-        if hasattr(base, "gradient_checkpointing_enable"):
-            base.gradient_checkpointing_enable()
-        if hasattr(base, "enable_input_require_grads"):
-            base.enable_input_require_grads()
         lora = LoraConfig(
             task_type="CAUSAL_LM",
             r=int(grpo_cfg["lora_rank"]),
@@ -100,6 +96,13 @@ class PolicyTrainer:
             target_modules=["q_proj", "v_proj"],
         )
         self.model = get_peft_model(base, lora).to(device)
+        # Enable checkpointing on the wrapped PEFT model. Doing this only on the
+        # base model left Qwen inputs without requires_grad, so the live smoke
+        # warned that gradients would be None.
+        if hasattr(self.model, "gradient_checkpointing_enable"):
+            self.model.gradient_checkpointing_enable()
+        if hasattr(self.model, "enable_input_require_grads"):
+            self.model.enable_input_require_grads()
         self.optimizer = torch.optim.AdamW(
             (param for param in self.model.parameters() if param.requires_grad),
             lr=float(grpo_cfg["learning_rate"]),

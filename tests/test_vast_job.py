@@ -4,10 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mendel.vast_job import (
+    clear_active_instance,
     created_instance_id,
     current_git_ref,
     instance_ids,
     recover_created_instance_id,
+    write_active_instance,
     gpu_ram_gb,
     instance_payload,
     instance_status,
@@ -104,6 +106,17 @@ def test_recover_created_instance_id_uses_new_instance(monkeypatch) -> None:
     )
     assert instance_ids([{"id": 11}, {"id": 12}]) == {11, 12}
     assert recover_created_instance_id({"success": True}, {11}) == 67056362
+
+
+def test_active_instance_file_round_trip(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "vast-active.json"
+    monkeypatch.setattr("mendel.vast_job.ACTIVE_INSTANCE_PATH", path)
+    write_active_instance(68066650)
+    assert path.exists()
+    clear_active_instance(1)
+    assert path.exists()
+    clear_active_instance(68066650)
+    assert not path.exists()
 
 
 def test_current_git_ref_is_a_branch_name() -> None:
