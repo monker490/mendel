@@ -73,9 +73,20 @@ def test_pick_offer_skips_old_or_slow_machines() -> None:
             "dph_total": 0.20,
             "rentable": True,
         },
+        {
+            "id": 5,
+            "gpu_ram": 24576,
+            "disk_space": 200,
+            "inet_down": 400,
+            "compute_cap": 860,
+            "dph_total": 0.30,
+            "rentable": True,
+        },
     ]
     chosen = pick_offer(offers, min_gpu_ram=24, min_disk=60)
     assert chosen["id"] == 3
+    skipped = pick_offer(offers, min_gpu_ram=24, min_disk=60, exclude={3})
+    assert skipped["id"] == 5
     assert offer_ok(offers[0], min_gpu_ram=24, min_disk=60) is False
     assert offer_ok(offers[3], min_gpu_ram=24, min_disk=60) is False
 

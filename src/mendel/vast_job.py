@@ -14,6 +14,7 @@ from mendel.hub import require_training_models
 
 ROOT = Path(__file__).resolve().parents[2]
 ACTIVE_INSTANCE_PATH = ROOT / "outputs" / "paper1" / "vast-active.json"
+SKIP_OFFERS_PATH = ROOT / "outputs" / "paper1" / "vast-skip-offers.json"
 VAST_CANDIDATES = [
     "vastai",
     str(
@@ -74,8 +75,15 @@ def pick_offer(
     *,
     min_gpu_ram: float,
     min_disk: float,
+    exclude: set[int] | None = None,
 ) -> dict[str, Any]:
-    eligible = [offer for offer in offers if offer_ok(offer, min_gpu_ram=min_gpu_ram, min_disk=min_disk)]
+    skipped = exclude or set()
+    eligible = [
+        offer
+        for offer in offers
+        if offer_ok(offer, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
+        and int(offer.get("id") or 0) not in skipped
+    ]
     if not eligible:
         raise RuntimeError("no Vast offer matched the GPU, disk, CUDA architecture, and bandwidth filters")
     eligible.sort(key=lambda offer: float(offer.get("dph_total") or offer.get("dph") or 1e9))
@@ -609,6 +617,21 @@ def clear_active_instance(instance_id: int | None = None) -> None:
     ACTIVE_INSTANCE_PATH.unlink()
 
 
+def read_skipped_offers() -> set[int]:
+    if not SKIP_OFFERS_PATH.exists():
+        return set()
+    try:
+        payload = json.loads(SKIP_OFFERS_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return set()
+    return {int(item) for item in payload if int(item)}
+
+
+def write_skipped_offers(offer_ids: set[int]) -> None:
+    SKIP_OFFERS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SKIP_OFFERS_PATH.write_text(json.dumps(sorted(offer_ids)), encoding="utf-8")
+
+
 def read_active_instance_id() -> int | None:
     if not ACTIVE_INSTANCE_PATH.exists():
         return None
@@ -714,8 +737,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         "skip_judge": args.skip_judge,
         "dry_run": not args.yes,
     }
-    print(json.dumps(plan, indent=2), flush=True)
     if not args.yes:
+        print(json.dumps(plan, indent=2), flush=True)
         print("dry run only. Re-run with --yes to rent the GPU, train, store results, and destroy the instance.")
         return plan
 
@@ -727,42 +750,76 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     copied = False
     ssh_ready = False
     keep_for_copy = False
-    before_ids = current_instance_ids()
-    try:
-        created: Any = None
-        create_error: Exception | None = None
+    skipped_offers = read_skipped_offers()
+    boot_error: Exception | None = None
+    for _attempt in range(3):
+        offer = pick_offer(
+            offers,
+            min_gpu_ram=min_gpu_ram,
+            min_disk=min_disk,
+            exclude=skipped_offers,
+        )
+        plan.update(
+            {
+                "offer_id": offer.get("id"),
+                "gpu_name": offer.get("gpu_name"),
+                "gpu_ram_gb": gpu_ram_gb(offer),
+                "dph_total": offer.get("dph_total"),
+                "geolocation": offer.get("geolocation"),
+            }
+        )
+        print(json.dumps(plan, indent=2), flush=True)
+        before_ids = current_instance_ids()
         try:
-            created = parse_json(
-                run_vast(
-                    [
-                        "create",
-                        "instance",
-                        str(offer["id"]),
-                        "--image",
-                        "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-                        "--disk",
-                        str(int(min_disk)),
-                        "--ssh",
-                        "--direct",
-                    ]
+            created: Any = None
+            create_error: Exception | None = None
+            try:
+                created = parse_json(
+                    run_vast(
+                        [
+                            "create",
+                            "instance",
+                            str(offer["id"]),
+                            "--image",
+                            "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                            "--disk",
+                            str(int(min_disk)),
+                            "--ssh",
+                            "--direct",
+                        ]
+                    )
                 )
-            )
+            except Exception as exc:
+                create_error = exc
+            try:
+                instance_id = recover_created_instance_id(created, before_ids)
+            except Exception:
+                if create_error is not None:
+                    raise create_error
+                raise
+            local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+            write_active_instance(instance_id)
+            print(f"rented Vast instance {instance_id}", flush=True)
+            wait_for_instance(instance_id)
+            ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
+            user, host, port = parse_ssh_url(ssh_url)
+            wait_for_ssh(key, user, host, port, instance_id=instance_id)
+            ssh_ready = True
+            boot_error = None
+            break
         except Exception as exc:
-            create_error = exc
-        try:
-            instance_id = recover_created_instance_id(created, before_ids)
-        except Exception:
-            if create_error is not None:
-                raise create_error
-            raise
-        local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
-        write_active_instance(instance_id)
-        print(f"rented Vast instance {instance_id}", flush=True)
-        wait_for_instance(instance_id)
-        ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
-        user, host, port = parse_ssh_url(ssh_url)
-        wait_for_ssh(key, user, host, port, instance_id=instance_id)
-        ssh_ready = True
+            boot_error = exc
+            print(f"offer {offer.get('id')} failed before training: {exc}", flush=True)
+            skipped_offers.add(int(offer.get("id") or 0))
+            write_skipped_offers(skipped_offers)
+            if instance_id is not None:
+                destroy_instance(instance_id)
+            instance_id = None
+            local_dir = None
+            ssh_ready = False
+    if not ssh_ready:
+        raise boot_error or RuntimeError("no Vast offer accepted SSH")
+    try:
         run_remote_job(key, user, host, port, args)
     except Exception as exc:
         job_error = exc
