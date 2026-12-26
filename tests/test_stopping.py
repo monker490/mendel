@@ -31,6 +31,14 @@ def test_start_score_is_the_initial_best() -> None:
     assert stopper.best_step == 0
 
 
+def test_tied_validation_score_does_not_become_a_new_best() -> None:
+    stopper = EarlyStopping(patience=3, min_delta=0.005, english_floor=0.5, max_steps=8)
+    stopper.seed(step=0, val_reward=0.40)
+    tied = stopper.update(step=4, val_reward=0.40, val_english_pass=0.9)
+    assert tied.best_metric == 0.40
+    assert stopper.best_step == 0
+
+
 def test_improvement_resets_patience() -> None:
     stopper = EarlyStopping(patience=2, min_delta=0.01, english_floor=0.4)
     stopper.update(step=4, val_reward=0.30, val_english_pass=0.8)

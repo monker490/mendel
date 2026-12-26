@@ -519,7 +519,9 @@ def train_paper1(
             print(f"  val caption: {preview}", flush=True)
         if "val_reward" in row:
             trainer.save(out_path / "last")
-            if row.get("best_val_reward") == row.get("val_reward"):
+            # Save best only on a real new best step. A later eval can match the
+            # start score without beating min_delta, and that must not replace best/.
+            if int(row.get("step", -1)) == int(stopper.best_step):
                 trainer.save(out_path / "best")
 
     start_metrics = trainer.evaluate(val_records)
