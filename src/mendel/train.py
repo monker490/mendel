@@ -88,10 +88,6 @@ class PolicyTrainer:
         self._latin_processor = latin_logits_processor(self.processor.tokenizer)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
-        if hasattr(base, "gradient_checkpointing_enable"):
-            base.gradient_checkpointing_enable()
-        if hasattr(base, "enable_input_require_grads"):
-            base.enable_input_require_grads()
         lora = LoraConfig(
             task_type="CAUSAL_LM",
             r=int(grpo_cfg["lora_rank"]),
@@ -100,6 +96,21 @@ class PolicyTrainer:
             target_modules=["q_proj", "v_proj"],
         )
         self.model = get_peft_model(base, lora).to(device)
+        # Reentrant checkpointing drops grads when frozen Qwen inputs do not
+        # require grad. Non-reentrant checkpointing keeps LoRA updates alive.
+        ckpt = {"use_reentrant": False}
+        for module in (self.model, getattr(self.model, "get_base_model", lambda: None)()):
+            if module is None:
+                continue
+            if hasattr(module, "gradient_checkpointing_enable"):
+                try:
+                    module.gradient_checkpointing_enable(gradient_checkpointing_kwargs=ckpt)
+                except TypeError:
+                    module.gradient_checkpointing_enable()
+            if hasattr(module, "enable_input_require_grads"):
+                module.enable_input_require_grads()
+            if hasattr(module, "config"):
+                module.config.use_cache = False
         self.optimizer = torch.optim.AdamW(
             (param for param in self.model.parameters() if param.requires_grad),
             lr=float(grpo_cfg["learning_rate"]),

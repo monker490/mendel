@@ -12,7 +12,7 @@ from mendel.prepare import prepare_split_file
 from mendel.rewards import RewardConfig, score_group
 from mendel.splits import build_split_records
 from mendel.train import train_paper1
-from mendel.vast_job import run_vast_train
+from mendel.vast_job import run_vast_cleanup, run_vast_train
 
 
 def build_splits(argv: list[str] | None = None) -> None:
@@ -150,6 +150,13 @@ def vast_train(argv: list[str] | None = None) -> None:
     run_vast_train(args)
 
 
+def vast_cleanup(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Copy leftover Vast results and destroy a saved instance.")
+    parser.add_argument("--yes", action="store_true", help="Copy results if needed, then destroy the saved instance.")
+    args = parser.parse_args(argv)
+    run_vast_cleanup(args)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Mendel Paper 1 commands")
     parser.add_argument(
@@ -162,6 +169,7 @@ def main(argv: list[str] | None = None) -> None:
             "baseline",
             "train",
             "vast-train",
+            "vast-cleanup",
         ],
     )
     args, rest = parser.parse_known_args(argv)
@@ -173,6 +181,7 @@ def main(argv: list[str] | None = None) -> None:
         "baseline": baseline,
         "train": train,
         "vast-train": vast_train,
+        "vast-cleanup": vast_cleanup,
     }
     try:
         commands[args.command](rest)

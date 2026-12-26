@@ -4,10 +4,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mendel.vast_job import (
+    clear_active_instance,
     created_instance_id,
     current_git_ref,
     instance_ids,
     recover_created_instance_id,
+    refuse_if_active_instance,
+    write_active_instance,
     gpu_ram_gb,
     instance_payload,
     instance_status,
@@ -22,6 +25,7 @@ from mendel.vast_job import (
     scp_base,
     ssh_capture,
     ssh_run,
+    wait_for_ssh,
 )
 
 
@@ -69,9 +73,20 @@ def test_pick_offer_skips_old_or_slow_machines() -> None:
             "dph_total": 0.20,
             "rentable": True,
         },
+        {
+            "id": 5,
+            "gpu_ram": 24576,
+            "disk_space": 200,
+            "inet_down": 400,
+            "compute_cap": 860,
+            "dph_total": 0.30,
+            "rentable": True,
+        },
     ]
     chosen = pick_offer(offers, min_gpu_ram=24, min_disk=60)
     assert chosen["id"] == 3
+    skipped = pick_offer(offers, min_gpu_ram=24, min_disk=60, exclude={3})
+    assert skipped["id"] == 5
     assert offer_ok(offers[0], min_gpu_ram=24, min_disk=60) is False
     assert offer_ok(offers[3], min_gpu_ram=24, min_disk=60) is False
 
@@ -106,6 +121,30 @@ def test_recover_created_instance_id_uses_new_instance(monkeypatch) -> None:
     assert recover_created_instance_id({"success": True}, {11}) == 67056362
 
 
+def test_active_instance_file_round_trip(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "vast-active.json"
+    monkeypatch.setattr("mendel.vast_job.ACTIVE_INSTANCE_PATH", path)
+    write_active_instance(68066650)
+    assert path.exists()
+    clear_active_instance(1)
+    assert path.exists()
+    clear_active_instance(68066650)
+    assert not path.exists()
+
+
+def test_refuse_if_active_instance_blocks_a_live_rental(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "vast-active.json"
+    monkeypatch.setattr("mendel.vast_job.ACTIVE_INSTANCE_PATH", path)
+    write_active_instance(68071312)
+    monkeypatch.setattr("mendel.vast_job.current_instance_ids", lambda: {68071312})
+    try:
+        refuse_if_active_instance()
+    except RuntimeError as exc:
+        assert "68071312" in str(exc)
+    else:
+        raise AssertionError("expected leftover Vast instance to block a new rental")
+
+
 def test_current_git_ref_is_a_branch_name() -> None:
     ref = current_git_ref()
     assert ref
@@ -132,6 +171,20 @@ def test_remote_env_file_uses_unix_newlines(monkeypatch) -> None:
     text = remote_env_file(args)
     assert "\r" not in text
     assert "export MENDEL_CONFIG=configs/paper1.yaml\n" in text
+
+
+def test_wait_for_ssh_stops_when_instance_exits(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.run_vast",
+        lambda args, raw=True: '{"actual_status": "exited"}',
+    )
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    try:
+        wait_for_ssh(Path("id_ed25519"), "root", "127.0.0.1", "22", timeout_s=5, instance_id=68081902)
+    except RuntimeError as exc:
+        assert "exited" in str(exc)
+    else:
+        raise AssertionError("expected SSH wait to stop after the instance exited")
 
 
 def test_ssh_run_sends_unix_newlines(monkeypatch) -> None:

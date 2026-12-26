@@ -13,6 +13,8 @@ from mendel.config import load_config
 from mendel.hub import require_training_models
 
 ROOT = Path(__file__).resolve().parents[2]
+ACTIVE_INSTANCE_PATH = ROOT / "outputs" / "paper1" / "vast-active.json"
+SKIP_OFFERS_PATH = ROOT / "outputs" / "paper1" / "vast-skip-offers.json"
 VAST_CANDIDATES = [
     "vastai",
     str(
@@ -73,8 +75,15 @@ def pick_offer(
     *,
     min_gpu_ram: float,
     min_disk: float,
+    exclude: set[int] | None = None,
 ) -> dict[str, Any]:
-    eligible = [offer for offer in offers if offer_ok(offer, min_gpu_ram=min_gpu_ram, min_disk=min_disk)]
+    skipped = exclude or set()
+    eligible = [
+        offer
+        for offer in offers
+        if offer_ok(offer, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
+        and int(offer.get("id") or 0) not in skipped
+    ]
     if not eligible:
         raise RuntimeError("no Vast offer matched the GPU, disk, CUDA architecture, and bandwidth filters")
     eligible.sort(key=lambda offer: float(offer.get("dph_total") or offer.get("dph") or 1e9))
@@ -281,10 +290,23 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
     ]
 
 
-def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 600) -> None:
+def wait_for_ssh(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    timeout_s: int = 600,
+    instance_id: int | None = None,
+) -> None:
     deadline = time.time() + timeout_s
     last_error = ""
     while time.time() < deadline:
+        if instance_id is not None:
+            status = instance_status(
+                parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+            )
+            if status in {"exited", "unknown", "offline"}:
+                raise RuntimeError(f"instance {instance_id} entered status {status} before SSH was ready")
         probe = subprocess.run(
             [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
             capture_output=True,
@@ -574,6 +596,105 @@ def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | Non
     return status == "YES"
 
 
+def write_active_instance(instance_id: int) -> None:
+    ACTIVE_INSTANCE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVE_INSTANCE_PATH.write_text(
+        json.dumps({"instance_id": int(instance_id)}),
+        encoding="utf-8",
+    )
+
+
+def clear_active_instance(instance_id: int | None = None) -> None:
+    if not ACTIVE_INSTANCE_PATH.exists():
+        return
+    if instance_id is not None:
+        try:
+            saved = json.loads(ACTIVE_INSTANCE_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            saved = {}
+        if int(saved.get("instance_id") or 0) != int(instance_id):
+            return
+    ACTIVE_INSTANCE_PATH.unlink()
+
+
+def read_skipped_offers() -> set[int]:
+    if not SKIP_OFFERS_PATH.exists():
+        return set()
+    try:
+        payload = json.loads(SKIP_OFFERS_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return set()
+    return {int(item) for item in payload if int(item)}
+
+
+def write_skipped_offers(offer_ids: set[int]) -> None:
+    SKIP_OFFERS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SKIP_OFFERS_PATH.write_text(json.dumps(sorted(offer_ids)), encoding="utf-8")
+
+
+def read_active_instance_id() -> int | None:
+    if not ACTIVE_INSTANCE_PATH.exists():
+        return None
+    try:
+        saved = json.loads(ACTIVE_INSTANCE_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    instance_id = int(saved.get("instance_id") or 0)
+    return instance_id or None
+
+
+def refuse_if_active_instance() -> None:
+    instance_id = read_active_instance_id()
+    if instance_id is None:
+        return
+    live = current_instance_ids()
+    if instance_id in live:
+        raise RuntimeError(
+            f"Vast instance {instance_id} is still rented from an earlier run. "
+            "Run python -m mendel vast-cleanup --yes before renting another GPU."
+        )
+    clear_active_instance(instance_id)
+
+
+def run_vast_cleanup(args: Any) -> dict[str, Any]:
+    instance_id = read_active_instance_id()
+    plan = {"instance_id": instance_id, "dry_run": not bool(getattr(args, "yes", False))}
+    print(json.dumps(plan, indent=2), flush=True)
+    if instance_id is None:
+        print("no saved Vast instance to clean up")
+        return plan
+    live = current_instance_ids()
+    if instance_id not in live:
+        clear_active_instance(instance_id)
+        print(f"instance {instance_id} is already gone")
+        return plan
+    if not getattr(args, "yes", False):
+        print("dry run only. Re-run with --yes to copy any finished results and destroy the instance.")
+        return plan
+    key = ensure_ssh_key()
+    local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+    try:
+        ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
+        user, host, port = parse_ssh_url(ssh_url)
+        copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+        if copied:
+            print(f"copied results to {local_dir}", flush=True)
+        else:
+            has_results = remote_has_results(key, user, host, port)
+            if has_results is not False:
+                write_active_instance(instance_id)
+                raise RuntimeError(
+                    f"could not copy results from instance {instance_id}; instance was kept"
+                )
+    except RuntimeError:
+        if instance_id in current_instance_ids() and not (local_dir / "metrics.jsonl").exists():
+            raise
+    destroy_instance(instance_id)
+    plan["destroyed"] = True
+    plan["local_results"] = str(local_dir)
+    return plan
+
+
 def destroy_instance(instance_id: int) -> None:
     print(f"destroying instance {instance_id}", flush=True)
     try:
@@ -581,6 +702,7 @@ def destroy_instance(instance_id: int) -> None:
     except RuntimeError as exc:
         if "not found" not in str(exc).lower():
             raise
+    clear_active_instance(instance_id)
 
 
 def run_vast_train(args: Any) -> dict[str, Any]:
@@ -588,6 +710,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         args.ref = current_git_ref()
     if args.yes:
         require_remote_ref(str(args.ref), require_head=str(args.ref) == current_git_ref())
+        refuse_if_active_instance()
     require_training_models(
         load_config(args.config),
         debug=bool(args.debug),
@@ -614,8 +737,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         "skip_judge": args.skip_judge,
         "dry_run": not args.yes,
     }
-    print(json.dumps(plan, indent=2), flush=True)
     if not args.yes:
+        print(json.dumps(plan, indent=2), flush=True)
         print("dry run only. Re-run with --yes to rent the GPU, train, store results, and destroy the instance.")
         return plan
 
@@ -627,40 +750,76 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     copied = False
     ssh_ready = False
     keep_for_copy = False
-    before_ids = current_instance_ids()
-    try:
-        created: Any = None
-        create_error: Exception | None = None
+    skipped_offers = read_skipped_offers()
+    boot_error: Exception | None = None
+    for _attempt in range(3):
+        offer = pick_offer(
+            offers,
+            min_gpu_ram=min_gpu_ram,
+            min_disk=min_disk,
+            exclude=skipped_offers,
+        )
+        plan.update(
+            {
+                "offer_id": offer.get("id"),
+                "gpu_name": offer.get("gpu_name"),
+                "gpu_ram_gb": gpu_ram_gb(offer),
+                "dph_total": offer.get("dph_total"),
+                "geolocation": offer.get("geolocation"),
+            }
+        )
+        print(json.dumps(plan, indent=2), flush=True)
+        before_ids = current_instance_ids()
         try:
-            created = parse_json(
-                run_vast(
-                    [
-                        "create",
-                        "instance",
-                        str(offer["id"]),
-                        "--image",
-                        "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-                        "--disk",
-                        str(int(min_disk)),
-                        "--ssh",
-                        "--direct",
-                    ]
+            created: Any = None
+            create_error: Exception | None = None
+            try:
+                created = parse_json(
+                    run_vast(
+                        [
+                            "create",
+                            "instance",
+                            str(offer["id"]),
+                            "--image",
+                            "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                            "--disk",
+                            str(int(min_disk)),
+                            "--ssh",
+                            "--direct",
+                        ]
+                    )
                 )
-            )
+            except Exception as exc:
+                create_error = exc
+            try:
+                instance_id = recover_created_instance_id(created, before_ids)
+            except Exception:
+                if create_error is not None:
+                    raise create_error
+                raise
+            local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+            write_active_instance(instance_id)
+            print(f"rented Vast instance {instance_id}", flush=True)
+            wait_for_instance(instance_id)
+            ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
+            user, host, port = parse_ssh_url(ssh_url)
+            wait_for_ssh(key, user, host, port, instance_id=instance_id)
+            ssh_ready = True
+            boot_error = None
+            break
         except Exception as exc:
-            create_error = exc
-        try:
-            instance_id = recover_created_instance_id(created, before_ids)
-        except Exception:
-            if create_error is not None:
-                raise create_error
-            raise
-        local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
-        wait_for_instance(instance_id)
-        ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
-        user, host, port = parse_ssh_url(ssh_url)
-        wait_for_ssh(key, user, host, port)
-        ssh_ready = True
+            boot_error = exc
+            print(f"offer {offer.get('id')} failed before training: {exc}", flush=True)
+            skipped_offers.add(int(offer.get("id") or 0))
+            write_skipped_offers(skipped_offers)
+            if instance_id is not None:
+                destroy_instance(instance_id)
+            instance_id = None
+            local_dir = None
+            ssh_ready = False
+    if not ssh_ready:
+        raise boot_error or RuntimeError("no Vast offer accepted SSH")
+    try:
         run_remote_job(key, user, host, port, args)
     except Exception as exc:
         job_error = exc
@@ -668,6 +827,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     finally:
         if instance_id is not None and ssh_ready and local_dir is not None:
             copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+            if copied:
+                print(f"copied results to {local_dir}", flush=True)
             if not copied:
                 if local_failed_without_results(local_dir):
                     keep_for_copy = False
@@ -686,6 +847,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
                         )
         if instance_id is not None and not args.keep_instance and not keep_for_copy:
             destroy_instance(instance_id)
+        elif instance_id is not None and keep_for_copy:
+            write_active_instance(instance_id)
     if instance_id is not None:
         plan["instance_id"] = instance_id
     if local_dir is not None:

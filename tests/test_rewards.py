@@ -50,3 +50,21 @@ def test_better_cycle_score_gets_higher_advantage() -> None:
     )
     assert advantages[1] > advantages[0]
     assert scored[1].cycle == 0.8
+
+
+def test_protocol_length_mask_gates_a_short_outlier() -> None:
+    long = (
+        "A dark green bronze vessel stands on a wooden shelf. "
+        "The rim is chipped, and two handles rise above the body. "
+        "The surface has a dull patina and a small dent near the base."
+    )
+    short = "A dark green bronze vessel stands on a wooden shelf with a chipped rim."
+    scored, _ = score_group(
+        image="unused",
+        captions=[short, long, long, long, long, long, long, long],
+        config=RewardConfig(length_ratio_low=0.5, english_gate=0.4),
+        cycle_fn=lambda image, text: 0.5,
+        precision_fn=lambda image, text: 0.5,
+    )
+    assert scored[0].length_masked is True
+    assert scored[0].gated is True
