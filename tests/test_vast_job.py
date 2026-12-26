@@ -9,6 +9,7 @@ from mendel.vast_job import (
     current_git_ref,
     instance_ids,
     recover_created_instance_id,
+    refuse_if_active_instance,
     write_active_instance,
     gpu_ram_gb,
     instance_payload,
@@ -117,6 +118,19 @@ def test_active_instance_file_round_trip(tmp_path, monkeypatch) -> None:
     assert path.exists()
     clear_active_instance(68066650)
     assert not path.exists()
+
+
+def test_refuse_if_active_instance_blocks_a_live_rental(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "vast-active.json"
+    monkeypatch.setattr("mendel.vast_job.ACTIVE_INSTANCE_PATH", path)
+    write_active_instance(68071312)
+    monkeypatch.setattr("mendel.vast_job.current_instance_ids", lambda: {68071312})
+    try:
+        refuse_if_active_instance()
+    except RuntimeError as exc:
+        assert "68071312" in str(exc)
+    else:
+        raise AssertionError("expected leftover Vast instance to block a new rental")
 
 
 def test_current_git_ref_is_a_branch_name() -> None:

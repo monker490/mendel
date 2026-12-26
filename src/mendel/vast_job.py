@@ -596,6 +596,69 @@ def clear_active_instance(instance_id: int | None = None) -> None:
     ACTIVE_INSTANCE_PATH.unlink()
 
 
+def read_active_instance_id() -> int | None:
+    if not ACTIVE_INSTANCE_PATH.exists():
+        return None
+    try:
+        saved = json.loads(ACTIVE_INSTANCE_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    instance_id = int(saved.get("instance_id") or 0)
+    return instance_id or None
+
+
+def refuse_if_active_instance() -> None:
+    instance_id = read_active_instance_id()
+    if instance_id is None:
+        return
+    live = current_instance_ids()
+    if instance_id in live:
+        raise RuntimeError(
+            f"Vast instance {instance_id} is still rented from an earlier run. "
+            "Run python -m mendel vast-cleanup --yes before renting another GPU."
+        )
+    clear_active_instance(instance_id)
+
+
+def run_vast_cleanup(args: Any) -> dict[str, Any]:
+    instance_id = read_active_instance_id()
+    plan = {"instance_id": instance_id, "dry_run": not bool(getattr(args, "yes", False))}
+    print(json.dumps(plan, indent=2), flush=True)
+    if instance_id is None:
+        print("no saved Vast instance to clean up")
+        return plan
+    live = current_instance_ids()
+    if instance_id not in live:
+        clear_active_instance(instance_id)
+        print(f"instance {instance_id} is already gone")
+        return plan
+    if not getattr(args, "yes", False):
+        print("dry run only. Re-run with --yes to copy any finished results and destroy the instance.")
+        return plan
+    key = ensure_ssh_key()
+    local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+    try:
+        ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
+        user, host, port = parse_ssh_url(ssh_url)
+        copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+        if copied:
+            print(f"copied results to {local_dir}", flush=True)
+        else:
+            has_results = remote_has_results(key, user, host, port)
+            if has_results is not False:
+                write_active_instance(instance_id)
+                raise RuntimeError(
+                    f"could not copy results from instance {instance_id}; instance was kept"
+                )
+    except RuntimeError:
+        if instance_id in current_instance_ids() and not (local_dir / "metrics.jsonl").exists():
+            raise
+    destroy_instance(instance_id)
+    plan["destroyed"] = True
+    plan["local_results"] = str(local_dir)
+    return plan
+
+
 def destroy_instance(instance_id: int) -> None:
     print(f"destroying instance {instance_id}", flush=True)
     try:
@@ -611,6 +674,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         args.ref = current_git_ref()
     if args.yes:
         require_remote_ref(str(args.ref), require_head=str(args.ref) == current_git_ref())
+        refuse_if_active_instance()
     require_training_models(
         load_config(args.config),
         debug=bool(args.debug),
@@ -693,6 +757,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     finally:
         if instance_id is not None and ssh_ready and local_dir is not None:
             copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+            if copied:
+                print(f"copied results to {local_dir}", flush=True)
             if not copied:
                 if local_failed_without_results(local_dir):
                     keep_for_copy = False

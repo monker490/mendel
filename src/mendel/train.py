@@ -96,13 +96,21 @@ class PolicyTrainer:
             target_modules=["q_proj", "v_proj"],
         )
         self.model = get_peft_model(base, lora).to(device)
-        # Enable checkpointing on the wrapped PEFT model. Doing this only on the
-        # base model left Qwen inputs without requires_grad, so the live smoke
-        # warned that gradients would be None.
-        if hasattr(self.model, "gradient_checkpointing_enable"):
-            self.model.gradient_checkpointing_enable()
-        if hasattr(self.model, "enable_input_require_grads"):
-            self.model.enable_input_require_grads()
+        # Reentrant checkpointing drops grads when frozen Qwen inputs do not
+        # require grad. Non-reentrant checkpointing keeps LoRA updates alive.
+        ckpt = {"use_reentrant": False}
+        for module in (self.model, getattr(self.model, "get_base_model", lambda: None)()):
+            if module is None:
+                continue
+            if hasattr(module, "gradient_checkpointing_enable"):
+                try:
+                    module.gradient_checkpointing_enable(gradient_checkpointing_kwargs=ckpt)
+                except TypeError:
+                    module.gradient_checkpointing_enable()
+            if hasattr(module, "enable_input_require_grads"):
+                module.enable_input_require_grads()
+            if hasattr(module, "config"):
+                module.config.use_cache = False
         self.optimizer = torch.optim.AdamW(
             (param for param in self.model.parameters() if param.requires_grad),
             lr=float(grpo_cfg["learning_rate"]),

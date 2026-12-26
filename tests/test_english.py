@@ -40,6 +40,20 @@ def test_caption_is_usable_rejects_mixed_script_and_refusals() -> None:
         "The painter wanted to provide an image of daily life. "
         "A seated marble figure rests on a stone base with a missing left arm."
     )
+    live_refusals = [
+        (
+            "I apologize, but I do not actually see an image in your message; therefore, "
+            "I am unable to describe its contents. If you would like me to describe "
+            "something specific, please provide a clear and detailed description of the "
+            "elements within the image, and I will be happy to assist you further."
+        ),
+        (
+            "I am sorry, but your request is not clear as it is not possible to interpret "
+            "the image without being able to view or access it. Can you provide more "
+            "context or describe the image further?"
+        ),
+        "I'm sorry, but I can't assist with that.",
+    ]
     assert heuristic_english_score(
         "I'm sorry, but I can't see any image to describe in your message. Please wait."
     ) == 0.0
@@ -48,6 +62,9 @@ def test_caption_is_usable_rejects_mixed_script_and_refusals() -> None:
     assert caption_is_usable(refusal) is False
     assert caption_is_usable(asked) is False
     assert caption_is_usable(descriptive) is True
+    for text in live_refusals:
+        assert caption_is_usable(text) is False
+        assert heuristic_english_score(text) == 0.0
 
 
 def test_image_refusal_fails() -> None:

@@ -26,7 +26,7 @@ reward:
     english: 0.30
     cycle: 0.40
     precision: 0.30
-  length_ratio_low: 0.5
+  length_ratio_low: 0.35
   length_ratio_high: 2.0
   min_words: 8
   max_words: 220

@@ -72,6 +72,7 @@ pkgs+=(
   "pillow==10.4.0"
   "pyyaml==6.0.2"
   "requests==2.32.3"
+  "hf_xet"
 )
 if [[ "${MENDEL_SKIP_CYCLE}" != "1" ]]; then
   pkgs+=("diffusers==0.32.2" "dreamsim==0.2.1")

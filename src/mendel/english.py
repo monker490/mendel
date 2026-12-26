@@ -19,6 +19,13 @@ REFUSAL_RE = re.compile(
     r"|please (?:provide|upload) (?:an |the )?image"
     r"|provide (?:an |the )?image for me"
     r"|upload (?:an |the )?image"
+    r"|do not actually see (?:any |the |an )?(?:visual )?image"
+    r"|don't actually see (?:any |the |an )?(?:visual )?image"
+    r"|unable to describe"
+    r"|not possible to interpret the image"
+    r"|without being able to (?:view|see|access)"
+    r"|can(?:no)?['’]?t assist with"
+    r"|cannot assist with"
     r")",
     re.IGNORECASE,
 )
