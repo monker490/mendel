@@ -1,11 +1,27 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 
 WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
 SENTENCE_RE = re.compile(r"[.!?]")
 NON_LATIN_RE = re.compile(r"[^\x00-\x7F]")
+CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
+REFUSAL_RE = re.compile(
+    r"("
+    r"can(?:no)?['’]?t see (?:any |the |an )?image"
+    r"|do not see (?:any |the |an )?(?:visual )?image"
+    r"|don't see (?:any |the |an )?(?:visual )?image"
+    r"|don't have (?:any |a )?specific image"
+    r"|do not have (?:any |a )?(?:specific )?image"
+    r"|no image to describe"
+    r"|please (?:provide|upload) (?:an |the )?image"
+    r"|provide (?:an |the )?image for me"
+    r"|upload (?:an |the )?image"
+    r")",
+    re.IGNORECASE,
+)
 
 FUNCTION_WORDS = {
     "a",
@@ -39,6 +55,30 @@ FUNCTION_WORDS = {
 
 def tokenize(text: str) -> list[str]:
     return [token.lower() for token in WORD_RE.findall(text)]
+
+
+def contains_non_english_script(text: str) -> bool:
+    """True when the caption uses Chinese or any other non-Latin letters."""
+    if CJK_RE.search(text):
+        return True
+    for char in text:
+        if not char.isalpha():
+            continue
+        name = unicodedata.name(char, "")
+        if name and not name.startswith("LATIN"):
+            return True
+    return False
+
+
+def is_image_refusal(text: str) -> bool:
+    """True when the model says it cannot see the image instead of describing it."""
+    return REFUSAL_RE.search(text) is not None
+
+
+def caption_is_usable(text: str) -> bool:
+    """True when a sampled caption is English and actually tries to describe the image."""
+    stripped = text.strip()
+    return bool(stripped) and not contains_non_english_script(stripped) and not is_image_refusal(stripped)
 
 
 def repetition_ratio(tokens: list[str]) -> float:
@@ -80,6 +120,8 @@ def heuristic_english_score(
     features = english_features(text)
     n_words = features["n_words"]
     if n_words < min_words or n_words > max_words:
+        return 0.0
+    if contains_non_english_script(text) or is_image_refusal(text):
         return 0.0
     if features["latin_ratio"] < 0.9:
         return 0.0

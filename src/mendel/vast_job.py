@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from mendel.config import load_config
+from mendel.hub import require_training_models
+
 ROOT = Path(__file__).resolve().parents[2]
 VAST_CANDIDATES = [
     "vastai",
@@ -61,6 +64,7 @@ def offer_ok(offer: dict[str, Any], *, min_gpu_ram: float, min_disk: float) -> b
         and float(offer.get("inet_down") or 0) >= 100
         and int(offer.get("compute_cap") or 0) >= 800
         and bool(offer.get("rentable", True))
+        and "CMP" not in str(offer.get("gpu_name") or "").upper()
     )
 
 
@@ -124,6 +128,43 @@ def current_git_ref() -> str:
     return ref
 
 
+def current_git_sha() -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+
+
+def remote_ref_sha(ref: str) -> str:
+    listed = subprocess.check_output(
+        ["git", "ls-remote", "origin", ref],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    if not listed:
+        raise RuntimeError(f"origin has no branch or tag {ref}; push it before renting a GPU")
+    matches: dict[str, str] = {}
+    fallback = ""
+    for line in listed.splitlines():
+        sha, name = line.split()[:2]
+        matches[name] = sha
+        if not fallback:
+            fallback = sha
+    for name in (f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}", ref):
+        if name in matches:
+            return matches[name]
+    return fallback
+
+
+def require_remote_ref(ref: str, *, require_head: bool) -> None:
+    remote_sha = remote_ref_sha(ref)
+    if require_head and remote_sha != current_git_sha():
+        raise RuntimeError(
+            f"local HEAD is not origin/{ref}; push this branch before renting a GPU"
+        )
+
+
 def ensure_ssh_key() -> Path:
     ssh_dir = Path.home() / ".ssh"
     ssh_dir.mkdir(parents=True, exist_ok=True)
@@ -134,36 +175,87 @@ def ensure_ssh_key() -> Path:
             ["ssh-keygen", "-t", "ed25519", "-f", str(key), "-N", "", "-q"],
             check=True,
         )
-    keys = parse_json(run_vast(["show", "ssh-keys"])) or []
-    registered = json.dumps(keys)
     pubkey = pub.read_text(encoding="utf-8").strip()
-    if pubkey not in registered:
-        run_vast(["create", "ssh-key", str(pub)], raw=False)
+    keys = parse_json(run_vast(["show", "ssh-keys"])) or []
+    valid = False
+    for item in keys:
+        registered = str(item.get("public_key") or "").strip()
+        if registered == pubkey:
+            valid = True
+            continue
+        # A previous Windows run stored the .pub path instead of the key body.
+        if registered and not registered.startswith("ssh-"):
+            run_vast(["delete", "ssh-key", str(item["id"])], raw=False)
+    if not valid:
+        run_vast(["create", "ssh-key", pubkey], raw=False)
     return key
 
 
-def instance_status(payload: dict[str, Any]) -> str:
-    if "actual_status" in payload or "status" in payload:
-        return str(payload.get("actual_status") or payload.get("status") or "")
+def created_instance_id(payload: Any) -> int:
+    if isinstance(payload, dict) and payload.get("new_contract") is not None:
+        return int(payload["new_contract"])
+    raise RuntimeError("Vast create did not return an instance id")
+
+
+def instance_ids(payload: Any) -> set[int]:
+    rows = payload
+    if isinstance(payload, dict):
+        rows = payload.get("instances") or payload.get("results") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+    ids: set[int] = set()
+    if isinstance(rows, list):
+        for item in rows:
+            if isinstance(item, dict) and item.get("id") is not None:
+                ids.add(int(item["id"]))
+    return ids
+
+
+def current_instance_ids() -> set[int]:
+    return instance_ids(parse_json(run_vast(["show", "instances"])))
+
+
+def recover_created_instance_id(payload: Any, before: set[int]) -> int:
+    try:
+        return created_instance_id(payload)
+    except (RuntimeError, TypeError, ValueError):
+        new_ids = current_instance_ids() - before
+        if len(new_ids) == 1:
+            recovered = next(iter(new_ids))
+            print(f"recovered Vast instance id {recovered} after create", flush=True)
+            return recovered
+        raise
+
+
+def instance_payload(payload: dict[str, Any]) -> dict[str, Any]:
     nested = payload.get("instance") or payload.get("instances")
-    if isinstance(nested, dict):
-        return str(nested.get("actual_status") or nested.get("status") or "")
-    return ""
+    if isinstance(nested, dict) and "actual_status" not in payload and "status" not in payload:
+        return nested
+    return payload
 
 
-def wait_for_instance(instance_id: int, timeout_s: int = 600) -> dict[str, Any]:
+def instance_status(payload: dict[str, Any]) -> str:
+    data = instance_payload(payload)
+    return str(data.get("actual_status") or data.get("status") or "")
+
+
+def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]:
     deadline = time.time() + timeout_s
     last: dict[str, Any] = {}
     while time.time() < deadline:
         last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
         status = instance_status(last)
-        print(f"instance {instance_id} status: {status}", flush=True)
+        detail = str(instance_payload(last).get("status_msg") or "").strip().splitlines()
+        suffix = f" ({detail[-1][:160]})" if detail else ""
+        print(f"instance {instance_id} status: {status}{suffix}", flush=True)
         if status == "running":
             return last
         if status in {"exited", "unknown", "offline"}:
             raise RuntimeError(f"instance {instance_id} entered status {status}")
         time.sleep(15)
-    raise TimeoutError(f"instance {instance_id} did not reach running: {last}")
+    raise TimeoutError(
+        f"instance {instance_id} did not reach running: {instance_status(last) or 'unknown'}"
+    )
 
 
 def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
@@ -176,13 +268,22 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
         "-o",
         "StrictHostKeyChecking=accept-new",
         "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=20",
+        "-o",
         "UserKnownHostsFile=" + str(Path.home() / ".ssh" / "known_hosts"),
         f"{user}@{host}",
     ]
 
 
-def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 300) -> None:
+def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 600) -> None:
     deadline = time.time() + timeout_s
+    last_error = ""
     while time.time() < deadline:
         probe = subprocess.run(
             [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
@@ -191,8 +292,11 @@ def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 30
         )
         if probe.returncode == 0 and "ssh-ok" in probe.stdout:
             return
+        last_error = (probe.stderr or probe.stdout or "").strip()
+        if last_error:
+            print(f"ssh not ready yet: {last_error.splitlines()[-1]}", flush=True)
         time.sleep(10)
-    raise TimeoutError(f"ssh did not become ready for {user}@{host}:{port}")
+    raise TimeoutError(f"ssh did not become ready for {user}@{host}:{port}: {last_error}")
 
 
 def hf_token() -> str:
@@ -219,13 +323,68 @@ def remote_env_file(args: Any) -> str:
     return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in pairs.items())
 
 
-def ssh_run(key: Path, user: str, host: str, port: str, remote: str, *, stdin: str | None = None) -> None:
-    subprocess.run(
-        [*ssh_base(key, user, host, port), remote],
-        check=True,
-        input=stdin,
-        text=True,
-    )
+def ssh_payload(stdin: str | None) -> bytes | None:
+    # Send raw UTF-8 so Windows does not rewrite Unix newlines as CRLF.
+    return None if stdin is None else stdin.replace("\r\n", "\n").encode("utf-8")
+
+
+def ssh_run(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote: str,
+    *,
+    stdin: str | None = None,
+    retries: int = 1,
+) -> None:
+    last_error: Exception | None = None
+    for attempt in range(max(retries, 1)):
+        try:
+            subprocess.run(
+                [*ssh_base(key, user, host, port), remote],
+                check=True,
+                input=ssh_payload(stdin),
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+            if attempt + 1 >= max(retries, 1):
+                break
+            time.sleep(5)
+    assert last_error is not None
+    raise last_error
+
+
+def ssh_capture(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote: str,
+    *,
+    retries: int = 8,
+) -> str:
+    last_error = ""
+    for _attempt in range(retries):
+        completed = subprocess.run(
+            [*ssh_base(key, user, host, port), remote],
+            capture_output=True,
+        )
+        if completed.returncode == 0:
+            stdout = completed.stdout or b""
+            return stdout.decode("utf-8", "replace") if isinstance(stdout, bytes) else str(stdout)
+        stderr = completed.stderr or b""
+        last_error = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+        time.sleep(5)
+    raise RuntimeError(f"ssh command failed after retries: {last_error.strip()}")
+
+
+def remote_job_timeout_s(args: Any) -> int:
+    """Smoke jobs get 3 hours. Full CycleCap or paper runs get a day."""
+    if bool(args.debug) and bool(args.skip_cycle) and bool(args.skip_judge):
+        return 3 * 3600
+    return 24 * 3600
 
 
 def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> None:
@@ -238,7 +397,7 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         f"rm -rf /workspace/mendel; git clone --depth 1 --branch {ref} {repo} /workspace/mendel"
     )
     print("cloning repo onto the GPU machine", flush=True)
-    ssh_run(key, user, host, port, clone)
+    ssh_run(key, user, host, port, clone, retries=6)
     print("sending job environment without printing secrets", flush=True)
     ssh_run(
         key,
@@ -247,46 +406,198 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
         port,
         "umask 077; cat > /workspace/job.env",
         stdin=remote_env_file(args),
+        retries=6,
     )
     print("starting remote training job", flush=True)
-    ssh_run(
-        key,
-        user,
-        host,
-        port,
-        "set -euo pipefail; set -a; source /workspace/job.env; set +a; "
-        "bash /workspace/mendel/scripts/gpu_job.sh; rm -f /workspace/job.env",
+    start = (
+        "set -euo pipefail; sed -i 's/\\r$//' /workspace/job.env; "
+        "mkdir -p /workspace/job; "
+        "nohup bash -lc 'set -a; source /workspace/job.env; set +a; "
+        "bash /workspace/mendel/scripts/gpu_job.sh; status=$?; "
+        "rm -f /workspace/job.env; echo $status > /workspace/job/EXIT; exit $status' "
+        ">/workspace/job/nohup.out 2>&1 & echo $! > /workspace/job/pid"
     )
+    try:
+        ssh_run(key, user, host, port, start)
+    except subprocess.CalledProcessError:
+        try:
+            started = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "if [ -f /workspace/job/pid ]; then echo STARTED; else echo MISSING; fi",
+            ).strip()
+        except RuntimeError:
+            print("ssh still down after start; waiting in case the remote job launched", flush=True)
+        else:
+            if started != "STARTED":
+                raise
+            print("ssh dropped after the remote job started; waiting for it to finish", flush=True)
+    wait_for_remote_job(key, user, host, port, timeout_s=remote_job_timeout_s(args))
 
 
-def copy_results(instance_id: int, local_dir: Path) -> None:
+def wait_for_remote_job(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    *,
+    timeout_s: int = 10800,
+) -> None:
+    seen = 0
+    started = time.time()
+    deadline = started + timeout_s
+    while time.time() < deadline:
+        try:
+            log = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "cat /workspace/job/run.log 2>/dev/null || true",
+            )
+            if len(log) > seen:
+                print(log[seen:], end="", flush=True)
+                seen = len(log)
+            status = ssh_capture(
+                key,
+                user,
+                host,
+                port,
+                "if [ -f /workspace/job/DONE ]; then echo DONE; "
+                "elif [ -f /workspace/job/pid ] && kill -0 \"$(cat /workspace/job/pid)\" 2>/dev/null; then echo RUNNING; "
+                "elif [ -f /workspace/job/EXIT ]; then echo EXIT:$(cat /workspace/job/EXIT); "
+                "elif [ -f /workspace/job/pid ]; then echo FAILED; "
+                "else echo STARTING; fi",
+            ).strip()
+        except RuntimeError as exc:
+            print(f"ssh poll retry: {exc}", flush=True)
+            time.sleep(10)
+            continue
+        if status == "DONE":
+            return
+        if status == "FAILED" or (status.startswith("EXIT:") and status != "EXIT:0"):
+            raise RuntimeError(f"remote training job failed: {status}")
+        if status == "EXIT:0":
+            return
+        if status == "STARTING" and time.time() - started > 180:
+            raise RuntimeError("remote training job never wrote a pid")
+        time.sleep(15)
+    raise TimeoutError("remote training job did not finish before the timeout")
+
+
+def scp_base(key: Path, port: str) -> list[str]:
+    return [
+        "scp",
+        "-i",
+        str(key),
+        "-P",
+        port,
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=20",
+        "-r",
+    ]
+
+
+def copy_results(
+    instance_id: int,
+    local_dir: Path,
+    *,
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+) -> bool:
     local_dir.mkdir(parents=True, exist_ok=True)
     copies = [
-        (
-            f"{instance_id}:/workspace/mendel/outputs/paper1/train/",
-            f"local:{local_dir.as_posix()}/",
-        ),
-        (
-            f"{instance_id}:/workspace/job/",
-            f"local:{(local_dir / 'job').as_posix()}/",
-        ),
+        (f"{user}@{host}:/workspace/mendel/outputs/paper1/train/.", local_dir),
+        (f"{user}@{host}:/workspace/job", local_dir / "job"),
     ]
-    for src, dst in copies:
-        completed = subprocess.run([find_vastai(), "copy", src, dst], capture_output=True, text=True)
-        if completed.returncode != 0:
-            print(f"copy skipped for {src}: {(completed.stderr or completed.stdout).strip()}", flush=True)
+    train_copied = False
+    for index, (src, dst) in enumerate(copies):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        completed = None
+        last_error = ""
+        for _attempt in range(6):
+            completed = subprocess.run(
+                [*scp_base(key, port), src, str(dst)],
+                capture_output=True,
+                text=True,
+            )
+            if completed.returncode == 0:
+                last_error = ""
+                break
+            last_error = (completed.stderr or completed.stdout or "").strip()
+            time.sleep(5)
+        if last_error:
+            print(f"copy failed for {src}: {last_error}", flush=True)
+        elif index == 0:
+            train_copied = True
+    return train_copied and (local_dir / "metrics.jsonl").exists()
+
+
+def local_failed_without_results(local_dir: Path) -> bool:
+    """True when copied job logs show a finished failure and no training metrics."""
+    if (local_dir / "metrics.jsonl").exists():
+        return False
+    job_dir = local_dir / "job"
+    if (job_dir / "DONE").exists():
+        return False
+    exit_path = job_dir / "EXIT"
+    if not exit_path.exists():
+        return False
+    return exit_path.read_text(encoding="utf-8", errors="replace").strip() not in {"", "0"}
+
+
+def remote_has_results(key: Path, user: str, host: str, port: str) -> bool | None:
+    """True if the GPU machine wrote training outputs. None if SSH cannot check."""
+    try:
+        status = ssh_capture(
+            key,
+            user,
+            host,
+            port,
+            "if [ -f /workspace/job/DONE ] || [ -f /workspace/mendel/outputs/paper1/train/metrics.jsonl ]; "
+            "then echo YES; else echo NO; fi",
+        ).strip()
+    except RuntimeError:
+        return None
+    return status == "YES"
 
 
 def destroy_instance(instance_id: int) -> None:
     print(f"destroying instance {instance_id}", flush=True)
-    run_vast(["destroy", "instance", str(instance_id), "-y"], raw=False)
+    try:
+        run_vast(["destroy", "instance", str(instance_id), "-y"], raw=False)
+    except RuntimeError as exc:
+        if "not found" not in str(exc).lower():
+            raise
 
 
 def run_vast_train(args: Any) -> dict[str, Any]:
     if not args.ref:
         args.ref = current_git_ref()
-    min_gpu_ram = 48.0 if not args.debug else 24.0
-    min_disk = 100.0 if not args.skip_cycle else 60.0
+    if args.yes:
+        require_remote_ref(str(args.ref), require_head=str(args.ref) == current_git_ref())
+    require_training_models(
+        load_config(args.config),
+        debug=bool(args.debug),
+        skip_cycle=bool(args.skip_cycle),
+        skip_judge=bool(args.skip_judge),
+    )
+    needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
+    # CycleCap keeps SD3 and DreamSim resident, and the judge keeps a 7B VLM resident.
+    min_gpu_ram = 64.0 if needs_large_gpu else 24.0
+    min_disk = 100.0 if not args.skip_cycle else 80.0
     offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     plan = {
@@ -309,39 +620,76 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         return plan
 
     key = ensure_ssh_key()
-    created = parse_json(
-        run_vast(
-            [
-                "create",
-                "instance",
-                str(offer["id"]),
-                "--image",
-                "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
-                "--disk",
-                str(int(min_disk)),
-                "--ssh",
-                "--direct",
-            ]
-        )
-    )
-    instance_id = int(created["new_contract"])
-    local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
+    instance_id: int | None = None
+    local_dir: Path | None = None
     job_error: Exception | None = None
+    user = host = port = ""
+    copied = False
+    ssh_ready = False
+    keep_for_copy = False
+    before_ids = current_instance_ids()
     try:
+        created: Any = None
+        create_error: Exception | None = None
+        try:
+            created = parse_json(
+                run_vast(
+                    [
+                        "create",
+                        "instance",
+                        str(offer["id"]),
+                        "--image",
+                        "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime",
+                        "--disk",
+                        str(int(min_disk)),
+                        "--ssh",
+                        "--direct",
+                    ]
+                )
+            )
+        except Exception as exc:
+            create_error = exc
+        try:
+            instance_id = recover_created_instance_id(created, before_ids)
+        except Exception:
+            if create_error is not None:
+                raise create_error
+            raise
+        local_dir = ROOT / "outputs" / "paper1" / f"vast-{instance_id}"
         wait_for_instance(instance_id)
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
         user, host, port = parse_ssh_url(ssh_url)
         wait_for_ssh(key, user, host, port)
+        ssh_ready = True
         run_remote_job(key, user, host, port, args)
     except Exception as exc:
         job_error = exc
         print(f"job failed: {exc}", flush=True)
     finally:
-        copy_results(instance_id, local_dir)
-        if not args.keep_instance:
+        if instance_id is not None and ssh_ready and local_dir is not None:
+            copied = copy_results(instance_id, local_dir, key=key, user=user, host=host, port=port)
+            if not copied:
+                if local_failed_without_results(local_dir):
+                    keep_for_copy = False
+                else:
+                    has_results = remote_has_results(key, user, host, port)
+                    keep_for_copy = has_results is not False
+                if keep_for_copy:
+                    print(
+                        f"keeping instance {instance_id} because result copy failed; "
+                        "copy the files, then destroy the instance",
+                        flush=True,
+                    )
+                    if job_error is None:
+                        job_error = RuntimeError(
+                            f"could not copy results from instance {instance_id}; instance was kept"
+                        )
+        if instance_id is not None and not args.keep_instance and not keep_for_copy:
             destroy_instance(instance_id)
-    plan["instance_id"] = instance_id
-    plan["local_results"] = str(local_dir)
+    if instance_id is not None:
+        plan["instance_id"] = instance_id
+    if local_dir is not None:
+        plan["local_results"] = str(local_dir)
     if job_error is not None:
         raise job_error
     return plan

@@ -134,7 +134,7 @@ def vast_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--ref", default=None, help="Git branch or tag to clone. Defaults to the current branch.")
     parser.add_argument("--hub-repo", default="aryslansid/mendel-paper1")
     parser.add_argument("--debug", action="store_true", default=True)
-    parser.add_argument("--paper", action="store_true", help="Use the paper model and a 48 GB GPU.")
+    parser.add_argument("--paper", action="store_true", help="Use the paper model and a 64 GB GPU.")
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--skip-cycle", action="store_true", default=True)
     parser.add_argument("--skip-judge", action="store_true", default=True)
@@ -174,7 +174,10 @@ def main(argv: list[str] | None = None) -> None:
         "train": train,
         "vast-train": vast_train,
     }
-    commands[args.command](rest)
+    try:
+        commands[args.command](rest)
+    except (RuntimeError, TimeoutError) as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def score_captions(argv: list[str] | None = None) -> None:

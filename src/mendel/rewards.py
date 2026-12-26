@@ -5,7 +5,12 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Any
 
-from mendel.english import heuristic_english_score, tokenize
+from mendel.english import (
+    contains_non_english_script,
+    heuristic_english_score,
+    is_image_refusal,
+    tokenize,
+)
 from mendel.gdpo import decoupled_advantages
 
 CycleFn = Callable[[Any, str], float]
@@ -65,6 +70,8 @@ def score_group(
 
     for text, masked in zip(captions, masks, strict=True):
         english = 0.0 if masked else float(english_fn(text))
+        if contains_non_english_script(text) or is_image_refusal(text):
+            english = 0.0
         gated = english < cfg.english_gate
         if gated:
             cycle = 0.0

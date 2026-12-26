@@ -1,4 +1,28 @@
-from mendel.vast_job import current_git_ref, gpu_ram_gb, instance_status, offer_ok, parse_ssh_url, pick_offer
+import subprocess
+from pathlib import Path
+
+from types import SimpleNamespace
+
+from mendel.vast_job import (
+    created_instance_id,
+    current_git_ref,
+    instance_ids,
+    recover_created_instance_id,
+    gpu_ram_gb,
+    instance_payload,
+    instance_status,
+    local_failed_without_results,
+    offer_ok,
+    copy_results,
+    parse_ssh_url,
+    pick_offer,
+    remote_env_file,
+    remote_has_results,
+    remote_job_timeout_s,
+    scp_base,
+    ssh_capture,
+    ssh_run,
+)
 
 
 def test_gpu_ram_accepts_gb_or_mb() -> None:
@@ -35,10 +59,21 @@ def test_pick_offer_skips_old_or_slow_machines() -> None:
             "dph_total": 0.24,
             "rentable": True,
         },
+        {
+            "id": 4,
+            "gpu_name": "CMP 170HX",
+            "gpu_ram": 65536,
+            "disk_space": 200,
+            "inet_down": 400,
+            "compute_cap": 800,
+            "dph_total": 0.20,
+            "rentable": True,
+        },
     ]
     chosen = pick_offer(offers, min_gpu_ram=24, min_disk=60)
     assert chosen["id"] == 3
     assert offer_ok(offers[0], min_gpu_ram=24, min_disk=60) is False
+    assert offer_ok(offers[3], min_gpu_ram=24, min_disk=60) is False
 
 
 def test_parse_ssh_url_supports_vast_forms() -> None:
@@ -49,9 +84,247 @@ def test_parse_ssh_url_supports_vast_forms() -> None:
 def test_instance_status_reads_nested_payload() -> None:
     assert instance_status({"actual_status": "running"}) == "running"
     assert instance_status({"instance": {"status": "loading"}}) == "loading"
+    assert instance_payload({"instance": {"status_msg": "pulling image"}})["status_msg"] == "pulling image"
+
+
+def test_created_instance_id_reads_contract() -> None:
+    assert created_instance_id({"new_contract": 67056362}) == 67056362
+    try:
+        created_instance_id({"success": True})
+    except RuntimeError as exc:
+        assert "instance id" in str(exc)
+    else:
+        raise AssertionError("expected missing instance id to fail")
+
+
+def test_recover_created_instance_id_uses_new_instance(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.current_instance_ids",
+        lambda: {11, 67056362},
+    )
+    assert instance_ids([{"id": 11}, {"id": 12}]) == {11, 12}
+    assert recover_created_instance_id({"success": True}, {11}) == 67056362
 
 
 def test_current_git_ref_is_a_branch_name() -> None:
     ref = current_git_ref()
     assert ref
     assert ref != "HEAD"
+
+
+def test_scp_uses_uppercase_port_flag() -> None:
+    command = scp_base(Path("id_ed25519"), "14687")
+    assert command[0] == "scp"
+    assert "-P" in command
+    assert "14687" in command
+
+
+def test_remote_env_file_uses_unix_newlines(monkeypatch) -> None:
+    monkeypatch.setattr("mendel.vast_job.hf_token", lambda: "hf_test_token")
+    args = SimpleNamespace(
+        hub_repo="aryslansid/mendel-paper1",
+        debug=True,
+        max_steps=8,
+        skip_cycle=True,
+        skip_judge=True,
+        config="configs/paper1.yaml",
+    )
+    text = remote_env_file(args)
+    assert "\r" not in text
+    assert "export MENDEL_CONFIG=configs/paper1.yaml\n" in text
+
+
+def test_ssh_run_sends_unix_newlines(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, check, input):
+        captured["input"] = input
+        captured["check"] = check
+        return None
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    ssh_run(Path("id_ed25519"), "root", "127.0.0.1", "22", "cat", stdin="export A=1\r\nexport B=2\n")
+    assert captured["input"] == b"export A=1\nexport B=2\n"
+
+
+def test_ssh_run_retries_until_success(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def fake_run(command, check, input):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise subprocess.CalledProcessError(255, command)
+        return None
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    ssh_run(Path("id_ed25519"), "root", "127.0.0.1", "22", "echo ok", retries=4)
+    assert calls["n"] == 3
+
+
+def test_ssh_capture_retries_until_success(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    class Result:
+        def __init__(self, code: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
+            self.returncode = code
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def fake_run(command, capture_output):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return Result(255, stderr=b"Connection closed")
+        return Result(0, stdout=b"DONE\n")
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    assert ssh_capture(Path("id_ed25519"), "root", "127.0.0.1", "22", "echo DONE") == "DONE\n"
+    assert calls["n"] == 3
+
+
+def test_remote_has_results_reads_done_or_metrics(monkeypatch) -> None:
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", lambda *args, **kwargs: "YES\n")
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is True
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", lambda *args, **kwargs: "NO\n")
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is False
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("ssh down")
+
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", boom)
+    assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is None
+
+
+def test_copy_results_ignores_partial_metrics_file(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 1
+            self.stdout = ""
+            self.stderr = "Connection closed"
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    local_dir = tmp_path / "vast-67056362"
+    local_dir.mkdir()
+    (local_dir / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+    copied = copy_results(
+        67056362,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
+def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 1
+            self.stdout = ""
+            self.stderr = "Connection closed"
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    copied = copy_results(
+        67056362,
+        tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
+def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+            self.stdout = ""
+            self.stderr = "" if code == 0 else "Connection closed"
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            dst.mkdir(parents=True, exist_ok=True)
+            (dst / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+            return Result(0)
+        return Result(1)
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    local_dir = tmp_path / "vast-67056362"
+    copied = copy_results(
+        67056362,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is True
+
+
+def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+            self.stdout = ""
+            self.stderr = "" if code == 0 else "Connection closed"
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            dst.mkdir(parents=True, exist_ok=True)
+            return Result(0)
+        return Result(1)
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    copied = copy_results(
+        67056362,
+        tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
+def test_remote_ref_sha_prefers_branch_then_peeled_tag(monkeypatch) -> None:
+    from mendel.vast_job import remote_ref_sha
+
+    def fake_ls_remote(command, cwd, text):
+        assert command[:3] == ["git", "ls-remote", "origin"]
+        ref = command[3]
+        if ref == "paper1-smoke-fixes":
+            return "aaa111\trefs/heads/paper1-smoke-fixes\n"
+        if ref == "v1.0":
+            return "tagobj\trefs/tags/v1.0\ncommit1\trefs/tags/v1.0^{}\n"
+        return ""
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.check_output", fake_ls_remote)
+    assert remote_ref_sha("paper1-smoke-fixes") == "aaa111"
+    assert remote_ref_sha("v1.0") == "commit1"
+
+
+def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "EXIT").write_text("1\n", encoding="utf-8")
+    assert local_failed_without_results(tmp_path) is True
+    (tmp_path / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+    assert local_failed_without_results(tmp_path) is False
+
+
+def test_remote_job_timeout_is_longer_for_full_runs() -> None:
+    smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
+    full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
+    assert remote_job_timeout_s(smoke) == 3 * 3600
+    assert remote_job_timeout_s(full) == 24 * 3600

@@ -8,7 +8,9 @@ from mendel.baseline import require_train_stack
 from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
-from mendel.english import heuristic_english_score
+from mendel.english import caption_is_usable, heuristic_english_score
+from mendel.generate import SEQUENCE_KEYS, latin_logits_processor, trim_completion_ids, with_eos
+from mendel.hub import require_training_models
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
 from mendel.policy_loss import grpo_clip_loss, weighted_reward
@@ -76,9 +78,20 @@ class PolicyTrainer:
         self.skip_judge = skip_judge
         self._image_path: str | None = None
         self._image = None
-        self.processor = AutoProcessor.from_pretrained(model_name)
+        self._sampled_captions: list[str] = []
+        self._sampled_ids: list[list[int]] = []
+        self.processor = AutoProcessor.from_pretrained(
+            model_name,
+            min_pixels=256 * 28 * 28,
+            max_pixels=1280 * 28 * 28,
+        )
+        self._latin_processor = latin_logits_processor(self.processor.tokenizer)
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         base = AutoModelForImageTextToText.from_pretrained(model_name, torch_dtype=dtype)
+        if hasattr(base, "gradient_checkpointing_enable"):
+            base.gradient_checkpointing_enable()
+        if hasattr(base, "enable_input_require_grads"):
+            base.enable_input_require_grads()
         lora = LoraConfig(
             task_type="CAUSAL_LM",
             r=int(grpo_cfg["lora_rank"]),
@@ -91,6 +104,32 @@ class PolicyTrainer:
             (param for param in self.model.parameters() if param.requires_grad),
             lr=float(grpo_cfg["learning_rate"]),
         )
+
+    def _caption_ready(self, text: str) -> bool:
+        if not caption_is_usable(text):
+            return False
+        if not self.skip_judge:
+            return True
+        return (
+            heuristic_english_score(
+                text,
+                min_words=self.reward_cfg.min_words,
+                max_words=self.reward_cfg.max_words,
+            )
+            >= self.reward_cfg.english_gate
+        )
+
+    def _eval_mode(self) -> None:
+        self.model.eval()
+
+    def _update_mode(self) -> None:
+        import torch
+
+        # Qwen checkpointing only runs in train mode. Keep dropout off so GRPO ratios stay stable.
+        self.model.train()
+        for module in self.model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.eval()
 
     def _prompt_text(self, image: Any, prompt: str) -> str:
         return self.processor.apply_chat_template(
@@ -115,20 +154,40 @@ class PolicyTrainer:
             self.device
         )
         n = int(self.grpo_cfg["num_generations"])
-        self.model.eval()
-        with torch.no_grad():
-            output_ids = self.model.generate(
-                **inputs,
-                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                do_sample=True,
-                temperature=float(self.grpo_cfg.get("temperature", 0.9)),
-                num_return_sequences=n,
-            )
+        self._eval_mode()
         prompt_len = inputs["input_ids"].shape[1]
         captions = []
-        for row in output_ids:
-            text = self.processor.decode(row[prompt_len:], skip_special_tokens=True)
-            captions.append(text.strip())
+        self._sampled_captions = []
+        self._sampled_ids = []
+        tokenizer = self.processor.tokenizer
+        # One caption at a time so a 24 GB GPU can hold the vision activations.
+        with torch.no_grad():
+            for _ in range(n):
+                text = ""
+                completion_ids: list[int] = []
+                # Byte-level tokens can still assemble Chinese, so resample bad captions.
+                for _attempt in range(4):
+                    output_ids = self.model.generate(
+                        **inputs,
+                        max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                        do_sample=True,
+                        temperature=float(self.grpo_cfg.get("temperature", 0.9)),
+                        logits_processor=self._latin_processor,
+                    )
+                    completion_ids = trim_completion_ids(
+                        [int(token_id) for token_id in output_ids[0, prompt_len:].tolist()],
+                        eos_id=tokenizer.eos_token_id,
+                        pad_id=tokenizer.pad_token_id,
+                    )
+                    text = self.processor.decode(
+                        completion_ids, skip_special_tokens=True
+                    ).strip()
+                    if self._caption_ready(text):
+                        break
+                captions.append(text)
+                self._sampled_captions.append(text)
+                self._sampled_ids.append(completion_ids)
+        torch.cuda.empty_cache()
         return captions
 
     def greedy_caption(self, record: dict[str, Any]) -> str:
@@ -139,18 +198,41 @@ class PolicyTrainer:
         inputs = self.processor(text=[prompt_text], images=[image], return_tensors="pt").to(
             self.device
         )
-        self.model.eval()
+        self._eval_mode()
+        prompt_len = inputs["input_ids"].shape[1]
+        tokenizer = self.processor.tokenizer
         with torch.no_grad():
             output_ids = self.model.generate(
                 **inputs,
                 max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                logits_processor=self._latin_processor,
             )
-        prompt_len = inputs["input_ids"].shape[1]
-        return self.processor.decode(
-            output_ids[0, prompt_len:], skip_special_tokens=True
-        ).strip()
+        completion_ids = trim_completion_ids(
+            [int(token_id) for token_id in output_ids[0, prompt_len:].tolist()],
+            eos_id=tokenizer.eos_token_id,
+            pad_id=tokenizer.pad_token_id,
+        )
+        return self.processor.decode(completion_ids, skip_special_tokens=True).strip()
 
-    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
+    def _caption_token_ids(self, caption: str, index: int | None = None) -> list[int]:
+        if (
+            index is not None
+            and 0 <= index < len(self._sampled_ids)
+            and index < len(self._sampled_captions)
+            and self._sampled_captions[index] == caption
+            and self._sampled_ids[index]
+        ):
+            return list(self._sampled_ids[index])
+        tokenizer = self.processor.tokenizer
+        encoded = tokenizer(caption, add_special_tokens=False)["input_ids"]
+        return with_eos(list(encoded), tokenizer.eos_token_id)
+
+    def _inputs_with_caption(
+        self,
+        record: dict[str, Any],
+        caption: str,
+        index: int | None = None,
+    ) -> tuple[Any, int]:
         import torch
 
         image = self._load_image(record)
@@ -159,28 +241,74 @@ class PolicyTrainer:
             text=[prompt_text], images=[image], return_tensors="pt"
         )
         prompt_len = int(prompt_inputs["input_ids"].shape[1])
-        texts = [prompt_text + caption for caption in captions]
-        inputs = self.processor(
-            text=texts,
-            images=[image] * len(captions),
-            return_tensors="pt",
-            padding=True,
-        ).to(self.device)
+        extra = torch.tensor(
+            [self._caption_token_ids(caption, index=index)],
+            dtype=prompt_inputs["input_ids"].dtype,
+        )
+        inputs = dict(prompt_inputs)
+        inputs["input_ids"] = torch.cat([prompt_inputs["input_ids"], extra], dim=1)
+        extra_len = int(extra.shape[1])
+        for key in SEQUENCE_KEYS:
+            if key not in prompt_inputs:
+                continue
+            pad_value = 1 if key == "attention_mask" else 0
+            pad = torch.full(
+                (prompt_inputs[key].shape[0], extra_len),
+                pad_value,
+                dtype=prompt_inputs[key].dtype,
+            )
+            inputs[key] = torch.cat([prompt_inputs[key], pad], dim=1)
+        return inputs, prompt_len
+
+    def completion_logprobs(self, record: dict[str, Any], captions: list[str]) -> Any:
+        import torch
+
+        values = []
+        # Score one caption at a time. A batch of eight museum images fills a 24 GB GPU.
+        use_sampled = captions == self._sampled_captions
+        for index, caption in enumerate(captions):
+            inputs, prompt_len = self._inputs_with_caption(
+                record,
+                caption,
+                index=index if use_sampled else None,
+            )
+            inputs = {key: value.to(self.device) for key, value in inputs.items()}
+            start = max(prompt_len - 1, 0)
+            outputs = self.model(**inputs)
+            logits = outputs.logits[:, :-1, :]
+            labels = inputs["input_ids"][:, 1:]
+            logprobs = torch.log_softmax(logits, dim=-1)
+            token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+            mask = torch.zeros_like(token_logprobs)
+            mask[:, start:] = 1
+            if "attention_mask" in inputs:
+                mask = mask * inputs["attention_mask"][:, 1:]
+            denom = mask.sum(dim=-1).clamp_min(1.0)
+            values.append(((token_logprobs * mask).sum(dim=-1) / denom)[0])
+        return torch.stack(values)
+
+    def completion_logprob(
+        self,
+        record: dict[str, Any],
+        caption: str,
+        index: int | None = None,
+    ) -> Any:
+        import torch
+
+        inputs, prompt_len = self._inputs_with_caption(record, caption, index=index)
+        inputs = {key: value.to(self.device) for key, value in inputs.items()}
+        start = max(prompt_len - 1, 0)
         outputs = self.model(**inputs)
         logits = outputs.logits[:, :-1, :]
         labels = inputs["input_ids"][:, 1:]
         logprobs = torch.log_softmax(logits, dim=-1)
         token_logprobs = logprobs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
         mask = torch.zeros_like(token_logprobs)
-        start = max(prompt_len - 1, 0)
         mask[:, start:] = 1
         if "attention_mask" in inputs:
             mask = mask * inputs["attention_mask"][:, 1:]
         denom = mask.sum(dim=-1).clamp_min(1.0)
-        return (token_logprobs * mask).sum(dim=-1) / denom
-
-    def completion_logprob(self, record: dict[str, Any], caption: str) -> Any:
-        return self.completion_logprobs(record, [caption])[0]
+        return ((token_logprobs * mask).sum(dim=-1) / denom)[0]
 
     def score(self, record: dict[str, Any], captions: list[str]) -> tuple[list[ScoredCaption], list[float], float]:
         image = self._load_image(record)
@@ -224,20 +352,29 @@ class PolicyTrainer:
             )
 
         # Dropout must stay off for both old and new logprobs, or the GRPO ratio is noise.
-        self.model.eval()
+        self._update_mode()
         with torch.no_grad():
             old = self.completion_logprobs(record, captions).detach()
-        new = self.completion_logprobs(record, captions)
-        adv = torch.tensor(advantages, device=new.device, dtype=new.dtype)
-        ratio = torch.exp(new - old)
+        torch.cuda.empty_cache()
         clip_eps = float(self.grpo_cfg["clip_eps"])
-        unclipped = ratio * adv
-        clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv
-        loss = -torch.minimum(unclipped, clipped).mean()
-
         self.optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        new_values = []
+        loss_value = 0.0
+        for index, (caption, old_logprob, advantage) in enumerate(
+            zip(captions, old, advantages, strict=True)
+        ):
+            new_logprob = self.completion_logprob(record, caption, index=index)
+            ratio = torch.exp(new_logprob - old_logprob)
+            unclipped = ratio * advantage
+            clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantage
+            caption_loss = -torch.minimum(unclipped, clipped) / len(captions)
+            caption_loss.backward()
+            new_values.append(float(new_logprob.detach().cpu()))
+            loss_value += float(caption_loss.detach().cpu())
         self.optimizer.step()
+        self._eval_mode()
+        new = torch.tensor(new_values, device=old.device, dtype=old.dtype)
+        loss = torch.tensor(loss_value, device=old.device, dtype=old.dtype)
 
         stats = grpo_clip_loss(
             [float(value) for value in new.detach().cpu()],
@@ -249,19 +386,32 @@ class PolicyTrainer:
         stats["loss"] = float(loss.detach().cpu())
         return stats
 
-    def evaluate(self, records: list[dict[str, Any]]) -> dict[str, float]:
+    def evaluate(self, records: list[dict[str, Any]]) -> dict[str, Any]:
         if not records:
-            return {"val_reward": 0.0, "val_english_pass": 0.0}
+            return {"val_reward": 0.0, "val_english_pass": 0.0, "val_captions": []}
         rewards = []
         passes = []
+        captions = []
         for record in records:
             caption = self.greedy_caption(record)
             scored, _, group_reward = self.score(record, [caption])
             rewards.append(group_reward)
             passes.append(0.0 if scored[0].gated else 1.0)
+            captions.append(
+                {
+                    "object_id": record.get("object_id"),
+                    "caption": caption,
+                    "english": scored[0].english,
+                    "cycle": scored[0].cycle,
+                    "precision": scored[0].precision,
+                    "gated": scored[0].gated,
+                    "reward": group_reward,
+                }
+            )
         return {
             "val_reward": float(sum(rewards) / len(rewards)),
             "val_english_pass": float(sum(passes) / len(passes)),
+            "val_captions": captions,
         }
 
     def save(self, out_dir: Path) -> None:
@@ -295,6 +445,9 @@ def train_paper1(
     reward_cfg = reward_config_from_yaml(cfg)
     grpo_cfg = dict(cfg["grpo"])
     model_name = cfg["debug_policy_model"] if debug else cfg["policy_model"]
+    require_training_models(
+        cfg, debug=debug, skip_cycle=skip_cycle, skip_judge=skip_judge
+    )
     device = "cuda"
 
     train_path = Path(train_manifest)
@@ -346,16 +499,42 @@ def train_paper1(
     def log_fn(row: dict[str, Any]) -> None:
         with metrics_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=True) + "\n")
-        printable = {key: row[key] for key in row if key not in {"captions", "advantages"}}
+        printable = {
+            key: row[key]
+            for key in row
+            if key not in {"captions", "advantages", "val_captions"}
+        }
         print(json.dumps(printable), flush=True)
         captions = row.get("captions") or []
+        advantages = row.get("advantages") or []
         if captions:
-            preview = str(captions[0]).replace("\n", " ")[:160]
+            best_index = 0
+            if advantages and len(advantages) == len(captions):
+                best_index = max(range(len(captions)), key=lambda i: float(advantages[i]))
+            preview = str(captions[best_index]).replace("\n", " ")[:160]
             print(f"  caption: {preview}", flush=True)
+        val_captions = row.get("val_captions") or []
+        if val_captions:
+            preview = str(val_captions[0].get("caption", "")).replace("\n", " ")[:160]
+            print(f"  val caption: {preview}", flush=True)
         if "val_reward" in row:
             trainer.save(out_path / "last")
-            if row.get("best_val_reward") == row.get("val_reward"):
+            # Save best only on a real new best step. A later eval can match the
+            # start score without beating min_delta, and that must not replace best/.
+            if int(row.get("step", -1)) == int(stopper.best_step):
                 trainer.save(out_path / "best")
+
+    start_metrics = trainer.evaluate(val_records)
+    trainer.save(out_path / "start")
+    stopper.seed(step=0, val_reward=float(start_metrics["val_reward"]))
+    log_fn(
+        {
+            "step": 0,
+            "stop_reason": "start",
+            "best_val_reward": stopper.best_metric,
+            **start_metrics,
+        }
+    )
 
     result = run_training_loop(
         train_records,
