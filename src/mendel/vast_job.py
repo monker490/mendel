@@ -479,6 +479,44 @@ def run_remote_job(key: Path, user: str, host: str, port: str, args: Any) -> Non
     wait_for_remote_job(key, user, host, port, timeout_s=remote_job_timeout_s(args))
 
 
+def remote_job_log_size(key: Path, user: str, host: str, port: str) -> int:
+    text = ssh_capture(
+        key,
+        user,
+        host,
+        port,
+        "if [ -f /workspace/job/run.log ]; then wc -c < /workspace/job/run.log; else echo 0; fi",
+    )
+    return int((text or "0").strip() or "0")
+
+
+def pull_remote_job_log(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    seen: int,
+) -> int:
+    """Print unread remote run.log bytes and return the new byte offset."""
+    size = remote_job_log_size(key, user, host, port)
+    if size < seen:
+        # The remote log was truncated or replaced; stream it again from the start.
+        seen = 0
+    if size <= seen:
+        return seen
+    chunk = ssh_capture_bytes(
+        key,
+        user,
+        host,
+        port,
+        f"tail -c +{seen + 1} /workspace/job/run.log 2>/dev/null || true",
+    )
+    if chunk:
+        print(chunk.decode("utf-8", "replace"), end="", flush=True)
+        seen += len(chunk)
+    return seen
+
+
 def wait_for_remote_job(
     key: Path,
     user: str,
@@ -492,16 +530,7 @@ def wait_for_remote_job(
     deadline = started + timeout_s
     while time.time() < deadline:
         try:
-            chunk = ssh_capture_bytes(
-                key,
-                user,
-                host,
-                port,
-                f"tail -c +{seen + 1} /workspace/job/run.log 2>/dev/null || true",
-            )
-            if chunk:
-                print(chunk.decode("utf-8", "replace"), end="", flush=True)
-                seen += len(chunk)
+            seen = pull_remote_job_log(key, user, host, port, seen)
             status = ssh_capture(
                 key,
                 user,
@@ -513,7 +542,12 @@ def wait_for_remote_job(
                 "elif [ -f /workspace/job/pid ]; then echo FAILED; "
                 "else echo STARTING; fi",
             ).strip()
-        except RuntimeError as exc:
+            finished = status in {"DONE", "EXIT:0"} or status == "FAILED" or (
+                status.startswith("EXIT:") and status != "EXIT:0"
+            )
+            if finished:
+                seen = pull_remote_job_log(key, user, host, port, seen)
+        except (RuntimeError, ValueError) as exc:
             print(f"ssh poll retry: {exc}", flush=True)
             time.sleep(10)
             continue
@@ -553,6 +587,22 @@ def scp_base(key: Path, port: str) -> list[str]:
 TRAIN_REMOTE_DIR = "/workspace/mendel/outputs/paper1/train"
 
 
+def parse_remote_train_listing(text: str) -> dict[str, int] | None:
+    """Parse `find -printf '%s %P\\n'` output. None means the listing was unusable."""
+    stripped = text.strip()
+    if not stripped or stripped == "MISSING":
+        return {}
+    files: dict[str, int] = {}
+    for line in stripped.splitlines():
+        if not line.strip():
+            continue
+        size_text, separator, relative = line.partition(" ")
+        if not separator or not relative or not size_text.isdigit():
+            return None
+        files[relative.replace("\\", "/")] = int(size_text)
+    return files
+
+
 def remote_train_files(
     key: Path,
     user: str,
@@ -571,14 +621,7 @@ def remote_train_files(
         )
     except RuntimeError:
         return None
-    stripped = text.strip()
-    if stripped == "MISSING":
-        return {}
-    files: dict[str, int] = {}
-    for line in stripped.splitlines():
-        size_text, relative = line.split(" ", 1)
-        files[relative.replace("\\", "/")] = int(size_text)
-    return files
+    return parse_remote_train_listing(text)
 
 
 def local_train_matches(local_dir: Path, files: dict[str, int]) -> bool:
@@ -616,6 +659,28 @@ def scp_with_retries(
     return last_error or "scp failed"
 
 
+def copy_remote_job_logs(
+    local_dir: Path,
+    *,
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+) -> str:
+    """Copy /workspace/job into local_dir/job without nesting on recopy."""
+    job_dir = local_dir / "job"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    nested = job_dir / "job"
+    if nested.is_dir() and not nested.is_symlink():
+        shutil.rmtree(nested)
+    return scp_with_retries(
+        key,
+        port,
+        f"{user}@{host}:/workspace/job/.",
+        job_dir,
+    )
+
+
 def copy_results(
     instance_id: int,
     local_dir: Path,
@@ -629,7 +694,8 @@ def copy_results(
     train_src = f"{user}@{host}:{TRAIN_REMOTE_DIR}/."
     train_copied = False
     last_error = ""
-    for _attempt in range(8):
+    attempts = 8
+    for attempt in range(attempts):
         last_error = scp_with_retries(key, port, train_src, local_dir, attempts=1)
         remote_files = remote_train_files(key, user, host, port)
         if remote_files is not None and local_train_matches(local_dir, remote_files):
@@ -638,14 +704,16 @@ def copy_results(
             break
         if not last_error:
             last_error = "copied training files did not match the GPU machine"
-        time.sleep(8)
+        if attempt + 1 < attempts:
+            time.sleep(8)
     if last_error:
         print(f"copy failed for {train_src}: {last_error}", flush=True)
-    job_error = scp_with_retries(
-        key,
-        port,
-        f"{user}@{host}:/workspace/job",
-        local_dir / "job",
+    job_error = copy_remote_job_logs(
+        local_dir,
+        key=key,
+        user=user,
+        host=host,
+        port=port,
     )
     if job_error:
         print(f"copy failed for {user}@{host}:/workspace/job: {job_error}", flush=True)

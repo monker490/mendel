@@ -15,8 +15,10 @@ from mendel.vast_job import (
     instance_payload,
     instance_status,
     local_failed_without_results,
+    local_train_matches,
     offer_ok,
     copy_results,
+    parse_remote_train_listing,
     parse_ssh_url,
     pick_offer,
     remote_env_file,
@@ -25,6 +27,7 @@ from mendel.vast_job import (
     scp_base,
     ssh_capture,
     ssh_run,
+    wait_for_remote_job,
     wait_for_ssh,
 )
 
@@ -426,8 +429,178 @@ def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
+    sixteen = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=16)
     longer = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=200)
     full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
     assert remote_job_timeout_s(smoke) == 3 * 3600
+    # The 16-step Vast debug run finished in about 48 minutes, under the 3 hour floor.
+    assert remote_job_timeout_s(sixteen) == 3 * 3600
     assert remote_job_timeout_s(longer) == 30 * 60 + 200 * 3 * 60
     assert remote_job_timeout_s(full) == 24 * 3600
+
+
+def test_parse_remote_train_listing_keeps_spaces_in_names() -> None:
+    files = parse_remote_train_listing(
+        "3 metrics.jsonl\n12 final/adapter model.safetensors\n"
+    )
+    assert files == {
+        "metrics.jsonl": 3,
+        "final/adapter model.safetensors": 12,
+    }
+    assert parse_remote_train_listing("MISSING\n") == {}
+    assert parse_remote_train_listing("not-a-size metrics.jsonl\n") is None
+
+
+def test_local_train_matches_requires_metrics_and_sizes(tmp_path) -> None:
+    (tmp_path / "metrics.jsonl").write_bytes(b"{}\n")
+    adapter = tmp_path / "final" / "adapter_model.safetensors"
+    adapter.parent.mkdir()
+    adapter.write_bytes(b"partial")
+    assert local_train_matches(tmp_path, {"metrics.jsonl": 3}) is True
+    assert local_train_matches(tmp_path, {}) is False
+    assert (
+        local_train_matches(
+            tmp_path,
+            {"metrics.jsonl": 3, "final/adapter_model.safetensors": 59001752},
+        )
+        is False
+    )
+
+
+def _openssh_copy(src: str, dst: Path, files: dict[str, bytes]) -> None:
+    remote_path = src.split(":", 1)[1]
+    copy_contents = remote_path.endswith("/.")
+    remote_name = remote_path.rstrip("/.").rsplit("/", 1)[-1]
+    if copy_contents or not dst.exists():
+        target = dst
+    else:
+        target = dst / remote_name
+    target.mkdir(parents=True, exist_ok=True)
+    for relative, data in files.items():
+        path = target / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def test_copy_results_recopy_does_not_nest_job_dir(monkeypatch, tmp_path) -> None:
+    train_files = {"metrics.jsonl": b"{}\n"}
+    job_files = {
+        "DONE": b"",
+        "EXIT": b"0\n",
+        "run.log": b"gpu job done\n",
+    }
+
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 0
+            self.stdout = ""
+            self.stderr = ""
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            _openssh_copy(src, dst, train_files)
+        elif "/workspace/job" in src:
+            _openssh_copy(src, dst, job_files)
+        return Result()
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_train_files",
+        lambda *args, **kwargs: {"metrics.jsonl": 3},
+    )
+    local_dir = tmp_path / "vast-68088297"
+    local_dir.mkdir()
+    first = copy_results(
+        68088297,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    nested = local_dir / "job" / "job"
+    nested.mkdir(parents=True)
+    (nested / "run.log").write_bytes(b"stale nested copy\n")
+    second = copy_results(
+        68088297,
+        local_dir,
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert first is True
+    assert second is True
+    assert (local_dir / "job" / "run.log").read_bytes() == b"gpu job done\n"
+    assert not (local_dir / "job" / "job").exists()
+
+
+def test_copy_results_keeps_train_success_if_job_log_copy_fails(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+            self.stdout = ""
+            self.stderr = "" if code == 0 else "Connection closed"
+
+    def fake_run(command, capture_output, text):
+        src = command[-2]
+        dst = Path(command[-1])
+        if "outputs/paper1/train" in src:
+            dst.mkdir(parents=True, exist_ok=True)
+            (dst / "metrics.jsonl").write_bytes(b"{}\n")
+            return Result(0)
+        return Result(1)
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_train_files",
+        lambda *args, **kwargs: {"metrics.jsonl": 3},
+    )
+    copied = copy_results(
+        67056362,
+        tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is True
+
+
+def test_wait_for_remote_job_streams_new_bytes_and_recovers_from_truncate(
+    monkeypatch, capsys
+) -> None:
+    state = {"log": b"hello\n", "polls": 0}
+
+    def fake_capture(key, user, host, port, remote, retries=8):
+        if "wc -c" in remote:
+            return f"{len(state['log'])}\n"
+        if "echo DONE" in remote:
+            state["polls"] += 1
+            if state["polls"] == 1:
+                state["log"] = b"hello\nworld\n"
+                return "RUNNING\n"
+            if state["polls"] == 2:
+                state["log"] = b"rotated\n"
+                return "RUNNING\n"
+            state["log"] = b"rotated\ndone\n"
+            return "DONE\n"
+        raise AssertionError(remote)
+
+    def fake_bytes(key, user, host, port, remote, retries=8):
+        start = int(remote.split("tail -c +", 1)[1].split()[0])
+        return state["log"][start - 1 :]
+
+    monkeypatch.setattr("mendel.vast_job.ssh_capture", fake_capture)
+    monkeypatch.setattr("mendel.vast_job.ssh_capture_bytes", fake_bytes)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    wait_for_remote_job(Path("id_ed25519"), "root", "127.0.0.1", "22", timeout_s=30)
+    output = capsys.readouterr().out
+    assert "hello" in output
+    assert "world" in output
+    assert "rotated" in output
+    assert "done" in output
