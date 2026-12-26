@@ -282,10 +282,23 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
     ]
 
 
-def wait_for_ssh(key: Path, user: str, host: str, port: str, timeout_s: int = 600) -> None:
+def wait_for_ssh(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    timeout_s: int = 600,
+    instance_id: int | None = None,
+) -> None:
     deadline = time.time() + timeout_s
     last_error = ""
     while time.time() < deadline:
+        if instance_id is not None:
+            status = instance_status(
+                parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+            )
+            if status in {"exited", "unknown", "offline"}:
+                raise RuntimeError(f"instance {instance_id} entered status {status} before SSH was ready")
         probe = subprocess.run(
             [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
             capture_output=True,
@@ -748,7 +761,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         wait_for_instance(instance_id)
         ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
         user, host, port = parse_ssh_url(ssh_url)
-        wait_for_ssh(key, user, host, port)
+        wait_for_ssh(key, user, host, port, instance_id=instance_id)
         ssh_ready = True
         run_remote_job(key, user, host, port, args)
     except Exception as exc:

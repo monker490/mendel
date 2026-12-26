@@ -25,6 +25,7 @@ from mendel.vast_job import (
     scp_base,
     ssh_capture,
     ssh_run,
+    wait_for_ssh,
 )
 
 
@@ -159,6 +160,20 @@ def test_remote_env_file_uses_unix_newlines(monkeypatch) -> None:
     text = remote_env_file(args)
     assert "\r" not in text
     assert "export MENDEL_CONFIG=configs/paper1.yaml\n" in text
+
+
+def test_wait_for_ssh_stops_when_instance_exits(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.run_vast",
+        lambda args, raw=True: '{"actual_status": "exited"}',
+    )
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    try:
+        wait_for_ssh(Path("id_ed25519"), "root", "127.0.0.1", "22", timeout_s=5, instance_id=68081902)
+    except RuntimeError as exc:
+        assert "exited" in str(exc)
+    else:
+        raise AssertionError("expected SSH wait to stop after the instance exited")
 
 
 def test_ssh_run_sends_unix_newlines(monkeypatch) -> None:
