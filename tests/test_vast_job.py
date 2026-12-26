@@ -258,9 +258,13 @@ def test_copy_results_ignores_partial_metrics_file(monkeypatch, tmp_path) -> Non
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_train_files",
+        lambda *args, **kwargs: {"metrics.jsonl": 3, "final/adapter_model.safetensors": 12},
+    )
     local_dir = tmp_path / "vast-67056362"
     local_dir.mkdir()
-    (local_dir / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+    (local_dir / "metrics.jsonl").write_bytes(b"{}\n")
     copied = copy_results(
         67056362,
         local_dir,
@@ -281,6 +285,7 @@ def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> No
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("mendel.vast_job.remote_train_files", lambda *args, **kwargs: None)
     copied = copy_results(
         67056362,
         tmp_path / "vast-67056362",
@@ -304,12 +309,17 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
         dst = Path(command[-1])
         if "outputs/paper1/train" in src:
             dst.mkdir(parents=True, exist_ok=True)
-            (dst / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
+            (dst / "metrics.jsonl").write_bytes(b"{}\n")
             return Result(0)
-        return Result(1)
+        dst.mkdir(parents=True, exist_ok=True)
+        return Result(0)
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_train_files",
+        lambda *args, **kwargs: {"metrics.jsonl": 3},
+    )
     local_dir = tmp_path / "vast-67056362"
     copied = copy_results(
         67056362,
@@ -335,13 +345,51 @@ def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
         if "outputs/paper1/train" in src:
             dst.mkdir(parents=True, exist_ok=True)
             return Result(0)
-        return Result(1)
+        dst.mkdir(parents=True, exist_ok=True)
+        return Result(0)
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("mendel.vast_job.remote_train_files", lambda *args, **kwargs: {})
     copied = copy_results(
         67056362,
         tmp_path / "vast-67056362",
+        key=Path("id_ed25519"),
+        user="root",
+        host="127.0.0.1",
+        port="22",
+    )
+    assert copied is False
+
+
+def test_copy_results_rejects_truncated_checkpoint_files(monkeypatch, tmp_path) -> None:
+    class Result:
+        def __init__(self) -> None:
+            self.returncode = 0
+            self.stdout = ""
+            self.stderr = ""
+
+    def fake_run(command, capture_output, text):
+        dst = Path(command[-1])
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "metrics.jsonl").write_bytes(b"{}\n")
+        adapter = dst / "final" / "adapter_model.safetensors"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_bytes(b"partial")
+        return Result()
+
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_train_files",
+        lambda *args, **kwargs: {
+            "metrics.jsonl": 3,
+            "final/adapter_model.safetensors": 59001752,
+        },
+    )
+    copied = copy_results(
+        68088297,
+        tmp_path / "vast-68088297",
         key=Path("id_ed25519"),
         user="root",
         host="127.0.0.1",

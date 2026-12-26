@@ -550,6 +550,72 @@ def scp_base(key: Path, port: str) -> list[str]:
     ]
 
 
+TRAIN_REMOTE_DIR = "/workspace/mendel/outputs/paper1/train"
+
+
+def remote_train_files(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+) -> dict[str, int] | None:
+    """Return remote training file sizes, or None if SSH cannot list them."""
+    try:
+        text = ssh_capture(
+            key,
+            user,
+            host,
+            port,
+            f"if [ -d {TRAIN_REMOTE_DIR} ]; then cd {TRAIN_REMOTE_DIR} && "
+            "find . -type f -printf '%s %P\\n'; else echo MISSING; fi",
+        )
+    except RuntimeError:
+        return None
+    stripped = text.strip()
+    if stripped == "MISSING":
+        return {}
+    files: dict[str, int] = {}
+    for line in stripped.splitlines():
+        size_text, relative = line.split(" ", 1)
+        files[relative.replace("\\", "/")] = int(size_text)
+    return files
+
+
+def local_train_matches(local_dir: Path, files: dict[str, int]) -> bool:
+    metrics_size = int(files.get("metrics.jsonl") or 0)
+    if metrics_size <= 0:
+        return False
+    for relative, size in files.items():
+        path = local_dir / relative
+        if not path.is_file() or path.stat().st_size != int(size):
+            return False
+    return True
+
+
+def scp_with_retries(
+    key: Path,
+    port: str,
+    src: str,
+    dst: Path,
+    *,
+    attempts: int = 8,
+) -> str:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    last_error = ""
+    for attempt in range(max(attempts, 1)):
+        completed = subprocess.run(
+            [*scp_base(key, port), src, str(dst)],
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode == 0:
+            return ""
+        last_error = (completed.stderr or completed.stdout or "").strip()
+        if attempt + 1 < max(attempts, 1):
+            time.sleep(8)
+    return last_error or "scp failed"
+
+
 def copy_results(
     instance_id: int,
     local_dir: Path,
@@ -560,31 +626,30 @@ def copy_results(
     port: str,
 ) -> bool:
     local_dir.mkdir(parents=True, exist_ok=True)
-    copies = [
-        (f"{user}@{host}:/workspace/mendel/outputs/paper1/train/.", local_dir),
-        (f"{user}@{host}:/workspace/job", local_dir / "job"),
-    ]
+    train_src = f"{user}@{host}:{TRAIN_REMOTE_DIR}/."
     train_copied = False
-    for index, (src, dst) in enumerate(copies):
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        completed = None
-        last_error = ""
-        for _attempt in range(6):
-            completed = subprocess.run(
-                [*scp_base(key, port), src, str(dst)],
-                capture_output=True,
-                text=True,
-            )
-            if completed.returncode == 0:
-                last_error = ""
-                break
-            last_error = (completed.stderr or completed.stdout or "").strip()
-            time.sleep(5)
-        if last_error:
-            print(f"copy failed for {src}: {last_error}", flush=True)
-        elif index == 0:
+    last_error = ""
+    for _attempt in range(8):
+        last_error = scp_with_retries(key, port, train_src, local_dir, attempts=1)
+        remote_files = remote_train_files(key, user, host, port)
+        if remote_files is not None and local_train_matches(local_dir, remote_files):
             train_copied = True
-    return train_copied and (local_dir / "metrics.jsonl").exists()
+            last_error = ""
+            break
+        if not last_error:
+            last_error = "copied training files did not match the GPU machine"
+        time.sleep(8)
+    if last_error:
+        print(f"copy failed for {train_src}: {last_error}", flush=True)
+    job_error = scp_with_retries(
+        key,
+        port,
+        f"{user}@{host}:/workspace/job",
+        local_dir / "job",
+    )
+    if job_error:
+        print(f"copy failed for {user}@{host}:/workspace/job: {job_error}", flush=True)
+    return train_copied
 
 
 def local_failed_without_results(local_dir: Path) -> bool:
