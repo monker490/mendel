@@ -11,7 +11,7 @@ The model sees an artwork and the prompt `Describe what you see.` It is trained 
 3. BalCapRL precision: keep claims that are pointable and visible.
 4. Decoupled group normalization so one reward cannot hide the others.
 
-Protocol: [`paper/protocol.md`](paper/protocol.md). Training methodology: [`paper/training.md`](paper/training.md). Manuscript skeleton: [`paper/paper1.md`](paper/paper1.md).
+Protocol: [`paper/protocol.md`](paper/protocol.md). Training methodology: [`paper/training.md`](paper/training.md). Manuscript skeleton: [`paper/paper1.md`](paper/paper1.md). Debug run narrative: [`paper/paper1-results.md`](paper/paper1-results.md).
 
 ## Notebook
 

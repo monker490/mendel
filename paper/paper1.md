@@ -38,7 +38,7 @@ Success: A4 beats B0 on human preference and specificity, with English quality i
 
 ## Results
 
-To be filled after the GPU runs.
+Debug pilot numbers are compiled in [`paper1-results.md`](paper1-results.md). They are not journal results.
 
 ## Out of scope
 
