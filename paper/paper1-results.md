@@ -18,7 +18,9 @@ Sources are the copied metrics under `outputs/paper1/vast-<instance>/`. Values b
 
 English-only debug runs skip CycleCap and the judge. English is then the heuristic score, cycle and precision stay 0, and the reward ceiling is 0.30.
 
-CycleCap debug runs so far also skipped the judge. Precision stayed 0, and the reward ceiling was 0.70.
+CycleCap debug runs that skipped the judge left precision at 0, so the reward ceiling was 0.70.
+
+The full-reward debug run turned both CycleCap and the judge on. English then came from the judge, precision was scored, and the reward ceiling was 1.00.
 
 ## English-only runs
 
@@ -82,23 +84,50 @@ What did not move: the judge stayed off, so precision remained 0. English pass r
 
 SD3 logs truncated CLIP prompts at 77 tokens. Diffusers still sends the caption to T5 with the default 256-token limit. Captions longer than that T5 window can still be cut.
 
+## Full-reward debug, CycleCap and judge on
+
+### Instance 68491086, 8 steps
+
+- Command: `python -m mendel vast-train --debug --full-reward --max-steps 8 --ref main --yes`
+- `--cycle` alone would have left the judge skipped, so this smoke used `--full-reward`.
+- GPU: NVIDIA A100 80GB PCIe, 81920 MiB
+- Job window: 2026-12-28T07:31:09Z to 2026-12-28T08:10:55Z
+- Summary: `skip_cycle` false, `skip_judge` false, `best_step` 0, `best_val_reward` 0.7732828450202942, stop `max_steps`
+- Copied adapters: `start/`, `best/`, `last/`, and `final/` are each 59001752 bytes
+- Metrics file: 68297 bytes
+- Job `EXIT` was 0. The instance was destroyed after the copy. Vast was idle afterwards.
+
+The log shows the 3B policy loading 2 checkpoint shards, the 7B judge fetching 5 files and loading 5 shards, and SD3 fetching 26 files and loading all 9 pipeline components. Both the judge and SD3 loaded. No CUDA out-of-memory error was recorded.
+
+| Step | Val reward | Mean English | Mean cycle | Mean precision | English pass |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.7732828450202942 | 0.7749999999999999 | 0.6644571125507355 | 0.9166666666666666 | 1.0 |
+| 4 | 0.765532809495926 | 0.7500000000000001 | 0.6325820237398148 | 0.9583333333333334 | 1.0 |
+| 8 | 0.7639368643472484 | 0.75 | 0.6385509520769119 | 0.945054945054945 | 1.0 |
+
+Train rewards on the eight scored groups stayed in the same band: step 1 0.7607056268623897, step 2 0.8097858868042629, step 3 0.7072940015792846, step 4 0.7582842936686107, step 5 0.6330851471424102, step 6 0.803370251059532, step 7 0.6839379251003266, step 8 0.6219479322433472. Step times were about 164 to 258 seconds.
+
+What moved: turning the judge on added a precision term around 0.92 to 0.96 and replaced the heuristic English score with the judge score. Start validation reward rose from the CycleCap-only band near 0.54 to 0.7732828450202942. Mean start English fell from about 0.94 under the heuristic to 0.775 under the judge. All four validation captions still passed the 0.55 English gate.
+
+What did not move: step 4 val 0.765532809495926 and step 8 val 0.7639368643472484 both stayed below start, so best remained the untrained checkpoint. Eight debug steps did not produce a new best under the full reward.
+
+Some captions also exceeded SD3 T5's default 256-token window, in addition to the CLIP 77-token truncation.
+
 ## Blockers cleared
 
-- Vast debug training, result copy, and GPU destroy now complete for English-only and CycleCap jobs.
+- Vast debug training, result copy, and GPU destroy now complete for English-only, CycleCap, and full-reward jobs.
 - `--cycle` turns CycleCap on while the judge stays skipped. `--full-reward` turns both on.
 - GPU hosts that cannot reach Hugging Face are skipped.
 - Truncated Vast copies can be recovered with chunked SSH reads, and `start/`, `last/`, and `final/` are backed up under `run/` on the Hub.
 - SD3 tokenizer dependencies are installed on CycleCap jobs.
+- The 3B debug stack can load the policy, the 7B judge, and SD3 together on an 80 GB GPU.
 - PR #6 merged to `main` at `88254b310b9645f06aee460ba80090b752344269`.
 
 ## What remains
 
-- Full-reward debug run: CycleCap on and judge on, still on the 3B debug model.
 - Held-out test metrics from the protocol: English pass rate, DreamSim, pointable precision, SigLIP specificity, caption length, and human pairwise preference.
 - Zero-shot baseline and the planned ablations.
+- A longer full-reward debug run, if the 8-step smoke is treated as a load test rather than a training result.
 - Paper model `Qwen/Qwen3-VL-8B-Instruct`.
+- SD3 prompt windows: CLIP 77 tokens and T5 256 tokens can drop the tail of long museum descriptions.
 - No journal numbers are claimed from these debug pilots.
-
-## Full-reward debug
-
-Not run yet. This section will be filled after the 3B smoke with CycleCap and the judge both enabled.

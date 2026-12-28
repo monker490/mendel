@@ -71,4 +71,4 @@ The remote machine clones the current git branch, unless `--ref` is set. Hugging
 
 ## Current status
 
-The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. CycleCap debug runs with the judge skipped have finished: an 8-step smoke kept the start checkpoint, and a 16-step run set a new best at step 12. The full judge run has not been done. No journal numbers are claimed yet.
+The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. CycleCap debug runs with the judge skipped have finished: an 8-step smoke kept the start checkpoint, and a 16-step run set a new best at step 12. An 8-step full-reward debug run loaded the judge and SD3; validation did not beat the start score. No journal numbers are claimed yet.
