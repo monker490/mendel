@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -36,15 +37,51 @@ def find_vastai() -> str:
     raise RuntimeError("vastai CLI is not installed or not on PATH")
 
 
+def vast_error_is_transient(detail: str) -> bool:
+    text = detail.lower()
+    needles = (
+        "getaddrinfo failed",
+        "nameresolutionerror",
+        "failed to resolve",
+        "connectionerror",
+        "max retries exceeded",
+        "timed out",
+        "temporarily unavailable",
+        "connection reset",
+        "network is unreachable",
+    )
+    if any(needle in text for needle in needles):
+        return True
+    return re.search(r"\b50[234]\b", text) is not None
+
+
+def decode_cli_output(value: str | bytes | None) -> str:
+    """Decode Vast or SSH CLI bytes without crashing on Windows code pages."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
 def run_vast(args: list[str], *, raw: bool = True) -> str:
     command = [find_vastai(), *args]
     if raw and "--raw" not in command:
         command.append("--raw")
-    completed = subprocess.run(command, capture_output=True, text=True)
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()
-        raise RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
-    return completed.stdout
+    last_error: RuntimeError | None = None
+    for attempt in range(6):
+        completed = subprocess.run(command, capture_output=True)
+        stdout = decode_cli_output(completed.stdout)
+        stderr = decode_cli_output(completed.stderr)
+        if completed.returncode == 0:
+            return stdout
+        detail = (stderr or stdout).strip()
+        last_error = RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
+        if attempt == 5 or not vast_error_is_transient(detail):
+            raise last_error
+        time.sleep(min(30, 2**attempt))
+    assert last_error is not None
+    raise last_error
 
 
 def parse_json(text: str) -> Any:
@@ -252,7 +289,14 @@ def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]
     deadline = time.time() + timeout_s
     last: dict[str, Any] = {}
     while time.time() < deadline:
-        last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+        try:
+            last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+        except RuntimeError as exc:
+            if not vast_error_is_transient(str(exc)):
+                raise
+            print(f"instance {instance_id} status poll retry: {exc}", flush=True)
+            time.sleep(15)
+            continue
         status = instance_status(last)
         detail = str(instance_payload(last).get("status_msg") or "").strip().splitlines()
         suffix = f" ({detail[-1][:160]})" if detail else ""
@@ -290,6 +334,38 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
     ]
 
 
+def require_remote_hub(key: Path, user: str, host: str, port: str) -> None:
+    """Fail before training if the GPU machine cannot reach Hugging Face."""
+    probe = (
+        "python - <<'PY'\n"
+        "import urllib.error\n"
+        "import urllib.request\n"
+        "urls = [\n"
+        "    'https://huggingface.co',\n"
+        "    'https://datasets-server.huggingface.co/rows?dataset=metmuseum/openaccess"
+        "&config=default&split=train&offset=0&length=1',\n"
+        "]\n"
+        "ok = True\n"
+        "for url in urls:\n"
+        "    try:\n"
+        "        urllib.request.urlopen(url, timeout=30)\n"
+        "    except urllib.error.HTTPError:\n"
+        "        pass\n"
+        "    except Exception as exc:\n"
+        "        print('HUB_FAIL', url, exc)\n"
+        "        ok = False\n"
+        "        break\n"
+        "print('HUB_OK' if ok else 'HUB_BAD')\n"
+        "PY"
+    )
+    try:
+        output = ssh_capture(key, user, host, port, probe, retries=3)
+    except RuntimeError as exc:
+        raise RuntimeError(f"GPU machine cannot reach Hugging Face: {exc}") from exc
+    if "HUB_OK" not in output:
+        raise RuntimeError("GPU machine cannot reach Hugging Face")
+
+
 def wait_for_ssh(
     key: Path,
     user: str,
@@ -302,19 +378,27 @@ def wait_for_ssh(
     last_error = ""
     while time.time() < deadline:
         if instance_id is not None:
-            status = instance_status(
-                parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
-            )
+            try:
+                status = instance_status(
+                    parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+                )
+            except RuntimeError as exc:
+                if not vast_error_is_transient(str(exc)):
+                    raise
+                print(f"ssh wait status poll retry: {exc}", flush=True)
+                time.sleep(10)
+                continue
             if status in {"exited", "unknown", "offline"}:
                 raise RuntimeError(f"instance {instance_id} entered status {status} before SSH was ready")
         probe = subprocess.run(
             [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
             capture_output=True,
-            text=True,
         )
-        if probe.returncode == 0 and "ssh-ok" in probe.stdout:
+        stdout = decode_cli_output(probe.stdout)
+        stderr = decode_cli_output(probe.stderr)
+        if probe.returncode == 0 and "ssh-ok" in stdout:
             return
-        last_error = (probe.stderr or probe.stdout or "").strip()
+        last_error = (stderr or stdout).strip()
         if last_error:
             print(f"ssh not ready yet: {last_error.splitlines()[-1]}", flush=True)
         time.sleep(10)
@@ -585,6 +669,8 @@ def scp_base(key: Path, port: str) -> list[str]:
 
 
 TRAIN_REMOTE_DIR = "/workspace/mendel/outputs/paper1/train"
+JOB_REMOTE_DIR = "/workspace/job"
+COPY_CHUNK_SIZE = 16 * 1024
 
 
 def parse_remote_train_listing(text: str) -> dict[str, int] | None:
@@ -649,14 +735,136 @@ def scp_with_retries(
         completed = subprocess.run(
             [*scp_base(key, port), src, str(dst)],
             capture_output=True,
-            text=True,
         )
         if completed.returncode == 0:
             return ""
-        last_error = (completed.stderr or completed.stdout or "").strip()
+        last_error = (
+            decode_cli_output(completed.stderr) or decode_cli_output(completed.stdout)
+        ).strip()
         if attempt + 1 < max(attempts, 1):
             time.sleep(8)
     return last_error or "scp failed"
+
+
+def remote_file_chunk_command(remote_path: str, offset: int, size: int) -> str:
+    """Read a byte range on the GPU machine without a large SSH transfer."""
+    reader = (
+        "import sys; "
+        "handle = open(sys.argv[1], 'rb'); "
+        "handle.seek(int(sys.argv[2])); "
+        "sys.stdout.buffer.write(handle.read(int(sys.argv[3])))"
+    )
+    return (
+        "python -c "
+        + shlex.quote(reader)
+        + " "
+        + shlex.quote(remote_path)
+        + f" {int(offset)} {int(size)}"
+    )
+
+
+def copy_remote_file_chunked(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+    remote_path: str,
+    dest: Path,
+    expected: int,
+) -> None:
+    """Copy one remote file in small SSH chunks so a reset cannot truncate it."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file() and dest.stat().st_size == int(expected):
+        return
+    if int(expected) == 0:
+        dest.write_bytes(b"")
+        return
+    partial = dest.with_name(dest.name + ".part")
+    with partial.open("wb") as handle:
+        offset = 0
+        while offset < int(expected):
+            size = min(COPY_CHUNK_SIZE, int(expected) - offset)
+            chunk: bytes | None = None
+            last_error = ""
+            for _attempt in range(10):
+                try:
+                    data = ssh_capture_bytes(
+                        key,
+                        user,
+                        host,
+                        port,
+                        remote_file_chunk_command(remote_path, offset, size),
+                        retries=2,
+                    )
+                    if len(data) == size:
+                        chunk = data
+                        break
+                    last_error = f"got {len(data)} bytes, expected {size}"
+                except RuntimeError as exc:
+                    last_error = str(exc)
+                time.sleep(3)
+            if chunk is None:
+                raise RuntimeError(
+                    f"could not read {remote_path} at {offset}: {last_error}"
+                )
+            handle.write(chunk)
+            offset += size
+    if partial.stat().st_size != int(expected):
+        raise RuntimeError(
+            f"assembled {dest} has {partial.stat().st_size} bytes, expected {expected}"
+        )
+    partial.replace(dest)
+
+
+def copy_listed_files_chunked(
+    files: dict[str, int],
+    remote_root: str,
+    local_root: Path,
+    *,
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+) -> None:
+    for relative, size in sorted(files.items()):
+        copy_remote_file_chunked(
+            key,
+            user,
+            host,
+            port,
+            f"{remote_root}/{relative}",
+            local_root / relative,
+            int(size),
+        )
+
+
+def remote_job_files(
+    key: Path,
+    user: str,
+    host: str,
+    port: str,
+) -> dict[str, int] | None:
+    try:
+        text = ssh_capture(
+            key,
+            user,
+            host,
+            port,
+            f"if [ -d {JOB_REMOTE_DIR} ]; then cd {JOB_REMOTE_DIR} && "
+            "find . -type f -printf '%s %P\\n'; else echo MISSING; fi",
+        )
+    except RuntimeError:
+        return None
+    return parse_remote_train_listing(text)
+
+
+def local_job_matches(local_dir: Path, files: dict[str, int]) -> bool:
+    job_dir = local_dir / "job"
+    for relative, size in files.items():
+        path = job_dir / relative
+        if not path.is_file() or path.stat().st_size != int(size):
+            return False
+    return True
 
 
 def copy_remote_job_logs(
@@ -673,12 +881,31 @@ def copy_remote_job_logs(
     nested = job_dir / "job"
     if nested.is_dir() and not nested.is_symlink():
         shutil.rmtree(nested)
-    return scp_with_retries(
+    error = scp_with_retries(
         key,
         port,
-        f"{user}@{host}:/workspace/job/.",
+        f"{user}@{host}:{JOB_REMOTE_DIR}/.",
         job_dir,
     )
+    remote_files = remote_job_files(key, user, host, port)
+    if remote_files is not None and local_job_matches(local_dir, remote_files):
+        return ""
+    if remote_files:
+        try:
+            copy_listed_files_chunked(
+                remote_files,
+                JOB_REMOTE_DIR,
+                job_dir,
+                key=key,
+                user=user,
+                host=host,
+                port=port,
+            )
+        except RuntimeError as exc:
+            return str(exc)
+        if local_job_matches(local_dir, remote_files):
+            return ""
+    return error or "copied job files did not match the GPU machine"
 
 
 def copy_results(
@@ -695,6 +922,7 @@ def copy_results(
     train_copied = False
     last_error = ""
     attempts = 8
+    remote_files: dict[str, int] | None = None
     for attempt in range(attempts):
         last_error = scp_with_retries(key, port, train_src, local_dir, attempts=1)
         remote_files = remote_train_files(key, user, host, port)
@@ -706,6 +934,26 @@ def copy_results(
             last_error = "copied training files did not match the GPU machine"
         if attempt + 1 < attempts:
             time.sleep(8)
+    if not train_copied:
+        remote_files = remote_files or remote_train_files(key, user, host, port)
+        if remote_files:
+            print("scp copy was incomplete; retrying with chunked SSH reads", flush=True)
+            try:
+                copy_listed_files_chunked(
+                    remote_files,
+                    TRAIN_REMOTE_DIR,
+                    local_dir,
+                    key=key,
+                    user=user,
+                    host=host,
+                    port=port,
+                )
+            except RuntimeError as exc:
+                last_error = str(exc)
+            else:
+                if local_train_matches(local_dir, remote_files):
+                    train_copied = True
+                    last_error = ""
     if last_error:
         print(f"copy failed for {train_src}: {last_error}", flush=True)
     job_error = copy_remote_job_logs(
@@ -957,6 +1205,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
             ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
             user, host, port = parse_ssh_url(ssh_url)
             wait_for_ssh(key, user, host, port, instance_id=instance_id)
+            require_remote_hub(key, user, host, port)
             ssh_ready = True
             boot_error = None
             break

@@ -431,6 +431,35 @@ class PolicyTrainer:
         self.processor.save_pretrained(out_dir)
 
 
+def upload_run_to_hub(out_path: Path, repo_id: str, summary: dict[str, Any]) -> None:
+    """Upload the best checkpoint plus start/last/final backups and run metrics."""
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    api.create_repo(repo_id, exist_ok=True, private=True)
+    best_dir = out_path / "best"
+    if best_dir.is_dir():
+        api.upload_folder(folder_path=str(best_dir), repo_id=repo_id)
+    summary["hub_repo"] = repo_id
+    (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    for name in ("metrics.jsonl", "summary.json"):
+        path = out_path / name
+        if path.exists():
+            api.upload_file(
+                path_or_fileobj=str(path),
+                path_in_repo=f"run/{name}",
+                repo_id=repo_id,
+            )
+    for name in ("start", "last", "final"):
+        folder = out_path / name
+        if folder.is_dir():
+            api.upload_folder(
+                folder_path=str(folder),
+                path_in_repo=f"run/{name}",
+                repo_id=repo_id,
+            )
+
+
 def train_paper1(
     *,
     config_path: str = "configs/paper1.yaml",
@@ -572,21 +601,7 @@ def train_paper1(
     (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     if push_to_hub:
-        from huggingface_hub import HfApi
-
-        api = HfApi()
-        api.create_repo(push_to_hub, exist_ok=True, private=True)
-        api.upload_folder(folder_path=str(out_path / "best"), repo_id=push_to_hub)
-        summary["hub_repo"] = push_to_hub
-        (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        for name in ("metrics.jsonl", "summary.json"):
-            path = out_path / name
-            if path.exists():
-                api.upload_file(
-                    path_or_fileobj=str(path),
-                    path_in_repo=f"run/{name}",
-                    repo_id=push_to_hub,
-                )
+        upload_run_to_hub(out_path, push_to_hub, summary)
 
     print(json.dumps(summary, indent=2))
     return summary
