@@ -75,7 +75,8 @@ pkgs+=(
   "hf_xet"
 )
 if [[ "${MENDEL_SKIP_CYCLE}" != "1" ]]; then
-  pkgs+=("diffusers==0.32.2" "dreamsim==0.2.1")
+  # SD3's T5 tokenizer needs sentencepiece and protobuf. The debug image does not ship them.
+  pkgs+=("diffusers==0.32.2" "dreamsim==0.2.1" "sentencepiece==0.2.0" "protobuf==5.29.3")
 fi
 python -m pip install -c "$CONSTRAINTS" "${pkgs[@]}"
 rm -f "$CONSTRAINTS"

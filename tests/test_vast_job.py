@@ -482,6 +482,17 @@ def test_local_failed_without_results_reads_exit_file(tmp_path) -> None:
     assert local_failed_without_results(tmp_path) is False
 
 
+def test_gpu_job_installs_sd3_tokenizer_deps_for_cycle() -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "gpu_job.sh"
+    text = script.read_text(encoding="utf-8")
+    cycle_block = text.split('if [[ "${MENDEL_SKIP_CYCLE}" != "1" ]]; then', 1)[1]
+    cycle_block = cycle_block.split("fi", 1)[0]
+    assert "diffusers==0.32.2" in cycle_block
+    assert "dreamsim==0.2.1" in cycle_block
+    assert "sentencepiece==0.2.0" in cycle_block
+    assert "protobuf==5.29.3" in cycle_block
+
+
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
     sixteen = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=16)
