@@ -30,6 +30,7 @@ from mendel.vast_job import (
     require_remote_hub,
     run_vast,
     vast_error_is_transient,
+    wait_for_instance,
     wait_for_remote_job,
     wait_for_ssh,
 )
@@ -68,6 +69,22 @@ def test_require_remote_hub_raises_when_probe_fails(monkeypatch) -> None:
         assert "Hugging Face" in str(exc)
     else:
         raise AssertionError("expected unreachable Hugging Face to fail")
+
+
+def test_wait_for_instance_keeps_polling_after_transient_dns_error(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def fake_run_vast(args, raw=True):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("vastai show instance 1 failed: getaddrinfo failed")
+        return '{"actual_status": "running"}'
+
+    monkeypatch.setattr("mendel.vast_job.run_vast", fake_run_vast)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    payload = wait_for_instance(1, timeout_s=30)
+    assert payload["actual_status"] == "running"
+    assert calls["n"] == 2
 
 
 def test_gpu_ram_accepts_gb_or_mb() -> None:

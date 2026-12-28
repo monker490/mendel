@@ -60,15 +60,15 @@ def run_vast(args: list[str], *, raw: bool = True) -> str:
     if raw and "--raw" not in command:
         command.append("--raw")
     last_error: RuntimeError | None = None
-    for attempt in range(4):
+    for attempt in range(6):
         completed = subprocess.run(command, capture_output=True, text=True)
         if completed.returncode == 0:
             return completed.stdout
         detail = (completed.stderr or completed.stdout or "").strip()
         last_error = RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
-        if attempt == 3 or not vast_error_is_transient(detail):
+        if attempt == 5 or not vast_error_is_transient(detail):
             raise last_error
-        time.sleep(2**attempt)
+        time.sleep(min(30, 2**attempt))
     assert last_error is not None
     raise last_error
 
@@ -278,7 +278,14 @@ def wait_for_instance(instance_id: int, timeout_s: int = 1200) -> dict[str, Any]
     deadline = time.time() + timeout_s
     last: dict[str, Any] = {}
     while time.time() < deadline:
-        last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+        try:
+            last = parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+        except RuntimeError as exc:
+            if not vast_error_is_transient(str(exc)):
+                raise
+            print(f"instance {instance_id} status poll retry: {exc}", flush=True)
+            time.sleep(15)
+            continue
         status = instance_status(last)
         detail = str(instance_payload(last).get("status_msg") or "").strip().splitlines()
         suffix = f" ({detail[-1][:160]})" if detail else ""
@@ -355,9 +362,16 @@ def wait_for_ssh(
     last_error = ""
     while time.time() < deadline:
         if instance_id is not None:
-            status = instance_status(
-                parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
-            )
+            try:
+                status = instance_status(
+                    parse_json(run_vast(["show", "instance", str(instance_id)])) or {}
+                )
+            except RuntimeError as exc:
+                if not vast_error_is_transient(str(exc)):
+                    raise
+                print(f"ssh wait status poll retry: {exc}", flush=True)
+                time.sleep(10)
+                continue
             if status in {"exited", "unknown", "offline"}:
                 raise RuntimeError(f"instance {instance_id} entered status {status} before SSH was ready")
         probe = subprocess.run(
