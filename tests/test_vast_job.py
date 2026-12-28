@@ -431,11 +431,13 @@ def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     smoke = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True)
     sixteen = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=16)
     longer = SimpleNamespace(debug=True, skip_cycle=True, skip_judge=True, max_steps=200)
+    cycle = SimpleNamespace(debug=True, skip_cycle=False, skip_judge=True, max_steps=8)
     full = SimpleNamespace(debug=False, skip_cycle=False, skip_judge=False)
     assert remote_job_timeout_s(smoke) == 3 * 3600
     # The 16-step Vast debug run finished in about 48 minutes, under the 3 hour floor.
     assert remote_job_timeout_s(sixteen) == 3 * 3600
     assert remote_job_timeout_s(longer) == 30 * 60 + 200 * 3 * 60
+    assert remote_job_timeout_s(cycle) == 24 * 3600
     assert remote_job_timeout_s(full) == 24 * 3600
 
 

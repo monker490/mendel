@@ -138,6 +138,11 @@ def vast_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--skip-cycle", action="store_true", default=True)
     parser.add_argument("--skip-judge", action="store_true", default=True)
+    parser.add_argument(
+        "--cycle",
+        action="store_true",
+        help="Turn CycleCap on. The judge stays skipped unless --full-reward is set.",
+    )
     parser.add_argument("--full-reward", action="store_true", help="Turn CycleCap and the judge on.")
     parser.add_argument("--yes", action="store_true", help="Actually rent the GPU. Without this flag the command is a dry run.")
     parser.add_argument("--keep-instance", action="store_true")
@@ -147,6 +152,8 @@ def vast_train(argv: list[str] | None = None) -> None:
     if args.full_reward:
         args.skip_cycle = False
         args.skip_judge = False
+    elif args.cycle:
+        args.skip_cycle = False
     run_vast_train(args)
 
 
