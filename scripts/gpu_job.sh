@@ -152,6 +152,14 @@ for name in ("metrics.jsonl", "summary.json"):
             path_in_repo=f"run/{name}",
             repo_id=repo,
         )
+for name in ("start", "last", "final"):
+    folder = out / name
+    if folder.is_dir():
+        api.upload_folder(
+            folder_path=str(folder),
+            path_in_repo=f"run/{name}",
+            repo_id=repo,
+        )
 print(f"uploaded run files to {repo}")
 PY
 fi

@@ -65,6 +65,12 @@ def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
                 if attempt == 3:
                     raise
                 time.sleep(2**attempt)
+            except requests.HTTPError as exc:
+                last_error = exc
+                status = int(getattr(exc.response, "status_code", 0) or 0)
+                if status not in {429, 500, 502, 503, 504} or attempt == 3:
+                    raise
+                time.sleep(2**attempt)
         if response is None:
             raise last_error or RuntimeError("dataset viewer request failed")
         rows = [item["row"] for item in response.json().get("rows", [])]

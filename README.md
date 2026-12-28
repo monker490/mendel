@@ -49,7 +49,7 @@ GRPO samples descriptions, scores them, and updates LoRA weights from group adva
 python -m mendel train --config configs/paper1.yaml --debug --max-steps 8
 ```
 
-The job writes `outputs/paper1/train/metrics.jsonl`, `start/`, `best/`, `last/`, and `final/`. It scores validation once before training, then stops on stalled validation reward, English collapse, or `max_steps`. `--push-to-hub aryslansid/mendel-paper1` uploads the best checkpoint plus the run metrics.
+The job writes `outputs/paper1/train/metrics.jsonl`, `start/`, `best/`, `last/`, and `final/`. It scores validation once before training, then stops on stalled validation reward, English collapse, or `max_steps`. `--push-to-hub aryslansid/mendel-paper1` uploads the best checkpoint to the repo root, plus `run/metrics.jsonl`, `run/summary.json`, and `run/start`, `run/last`, and `run/final` backups.
 
 ## Automated Vast GPU job
 
@@ -71,4 +71,4 @@ The remote machine clones the current git branch, unless `--ref` is set. Hugging
 
 ## Current status
 
-The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. A short Vast smoke run finished, and this branch gates mixed-script captions and image-refusal replies. The full CycleCap and judge run has not been done. No journal numbers are claimed yet.
+The Paper 1 data path, English evaluation, reward math, GRPO loop, and tests run locally. A short Vast CycleCap smoke finished with the judge skipped. Validation did not beat the start score. The full judge run has not been done. No journal numbers are claimed yet.

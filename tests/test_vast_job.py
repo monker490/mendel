@@ -18,7 +18,9 @@ from mendel.vast_job import (
     local_train_matches,
     offer_ok,
     copy_results,
+    copy_remote_file_chunked,
     parse_remote_train_listing,
+    remote_file_chunk_command,
     parse_ssh_url,
     pick_offer,
     remote_env_file,
@@ -40,6 +42,8 @@ def test_vast_error_is_transient_detects_dns_failures() -> None:
     assert vast_error_is_transient("Failed to resolve 'console.vast.ai' ([Errno 11001] getaddrinfo failed)")
     assert vast_error_is_transient("HTTPSConnectionPool: Max retries exceeded")
     assert vast_error_is_transient("offer 1 is not rentable") is False
+    assert vast_error_is_transient("offer 1502 is not rentable") is False
+    assert vast_error_is_transient("vastai failed: 502 Bad Gateway")
 
 
 def test_run_vast_retries_transient_dns_errors(monkeypatch) -> None:
@@ -61,7 +65,7 @@ def test_run_vast_retries_transient_dns_errors(monkeypatch) -> None:
 def test_require_remote_hub_raises_when_probe_fails(monkeypatch) -> None:
     monkeypatch.setattr(
         "mendel.vast_job.ssh_capture",
-        lambda *args, **kwargs: "Network is unreachable",
+        lambda *args, **kwargs: "HUB_BAD\nNetwork is unreachable",
     )
     try:
         require_remote_hub(Path("id_ed25519"), "root", "127.0.0.1", "22")
@@ -69,6 +73,14 @@ def test_require_remote_hub_raises_when_probe_fails(monkeypatch) -> None:
         assert "Hugging Face" in str(exc)
     else:
         raise AssertionError("expected unreachable Hugging Face to fail")
+
+
+def test_require_remote_hub_accepts_hub_ok(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.ssh_capture",
+        lambda *args, **kwargs: "HUB_OK\n",
+    )
+    require_remote_hub(Path("id_ed25519"), "root", "127.0.0.1", "22")
 
 
 def test_wait_for_instance_keeps_polling_after_transient_dns_error(monkeypatch) -> None:
@@ -307,6 +319,40 @@ def test_remote_has_results_reads_done_or_metrics(monkeypatch) -> None:
     assert remote_has_results(Path("id_ed25519"), "root", "127.0.0.1", "22") is None
 
 
+def _ignore_job_listing(monkeypatch) -> None:
+    monkeypatch.setattr("mendel.vast_job.remote_job_files", lambda *args, **kwargs: {})
+
+
+def test_remote_file_chunk_command_quotes_paths() -> None:
+    command = remote_file_chunk_command("/tmp/adapter model.safetensors", 16, 8)
+    assert "python -c" in command
+    assert "adapter model.safetensors" in command
+    assert command.endswith(" 16 8")
+
+
+def test_copy_remote_file_chunked_assembles_matching_bytes(monkeypatch, tmp_path) -> None:
+    payload = b"abcdefghij"
+
+    def fake_bytes(key, user, host, port, remote, retries=8):
+        offset = int(remote.rsplit(" ", 2)[1])
+        size = int(remote.rsplit(" ", 1)[1])
+        return payload[offset : offset + size]
+
+    monkeypatch.setattr("mendel.vast_job.ssh_capture_bytes", fake_bytes)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    dest = tmp_path / "adapter_model.safetensors"
+    copy_remote_file_chunked(
+        Path("id_ed25519"),
+        "root",
+        "127.0.0.1",
+        "22",
+        "/workspace/adapter_model.safetensors",
+        dest,
+        len(payload),
+    )
+    assert dest.read_bytes() == payload
+
+
 def test_copy_results_ignores_partial_metrics_file(monkeypatch, tmp_path) -> None:
     class Result:
         def __init__(self) -> None:
@@ -320,6 +366,11 @@ def test_copy_results_ignores_partial_metrics_file(monkeypatch, tmp_path) -> Non
         "mendel.vast_job.remote_train_files",
         lambda *args, **kwargs: {"metrics.jsonl": 3, "final/adapter_model.safetensors": 12},
     )
+    monkeypatch.setattr(
+        "mendel.vast_job.copy_listed_files_chunked",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("chunk copy failed")),
+    )
+    _ignore_job_listing(monkeypatch)
     local_dir = tmp_path / "vast-67056362"
     local_dir.mkdir()
     (local_dir / "metrics.jsonl").write_bytes(b"{}\n")
@@ -344,6 +395,7 @@ def test_copy_results_reports_failure_after_retries(monkeypatch, tmp_path) -> No
     monkeypatch.setattr("mendel.vast_job.subprocess.run", lambda *args, **kwargs: Result())
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
     monkeypatch.setattr("mendel.vast_job.remote_train_files", lambda *args, **kwargs: None)
+    _ignore_job_listing(monkeypatch)
     copied = copy_results(
         67056362,
         tmp_path / "vast-67056362",
@@ -378,6 +430,7 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
         "mendel.vast_job.remote_train_files",
         lambda *args, **kwargs: {"metrics.jsonl": 3},
     )
+    _ignore_job_listing(monkeypatch)
     local_dir = tmp_path / "vast-67056362"
     copied = copy_results(
         67056362,
@@ -409,6 +462,7 @@ def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
     monkeypatch.setattr("mendel.vast_job.remote_train_files", lambda *args, **kwargs: {})
+    _ignore_job_listing(monkeypatch)
     copied = copy_results(
         67056362,
         tmp_path / "vast-67056362",
@@ -420,14 +474,16 @@ def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
     assert copied is False
 
 
-def test_copy_results_rejects_truncated_checkpoint_files(monkeypatch, tmp_path) -> None:
+def test_copy_results_recovers_truncated_checkpoint_files_with_chunks(
+    monkeypatch, tmp_path
+) -> None:
     class Result:
         def __init__(self) -> None:
             self.returncode = 0
             self.stdout = ""
             self.stderr = ""
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output, text=False):
         dst = Path(command[-1])
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "metrics.jsonl").write_bytes(b"{}\n")
@@ -435,6 +491,12 @@ def test_copy_results_rejects_truncated_checkpoint_files(monkeypatch, tmp_path) 
         adapter.parent.mkdir(parents=True, exist_ok=True)
         adapter.write_bytes(b"partial")
         return Result()
+
+    def fake_chunked(files, remote_root, local_root, **kwargs):
+        (local_root / "metrics.jsonl").write_bytes(b"{}\n")
+        adapter = local_root / "final" / "adapter_model.safetensors"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_bytes(b"x" * 59001752)
 
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
@@ -445,6 +507,8 @@ def test_copy_results_rejects_truncated_checkpoint_files(monkeypatch, tmp_path) 
             "final/adapter_model.safetensors": 59001752,
         },
     )
+    monkeypatch.setattr("mendel.vast_job.copy_listed_files_chunked", fake_chunked)
+    _ignore_job_listing(monkeypatch)
     copied = copy_results(
         68088297,
         tmp_path / "vast-68088297",
@@ -453,7 +517,9 @@ def test_copy_results_rejects_truncated_checkpoint_files(monkeypatch, tmp_path) 
         host="127.0.0.1",
         port="22",
     )
-    assert copied is False
+    assert copied is True
+    adapter = tmp_path / "vast-68088297" / "final" / "adapter_model.safetensors"
+    assert adapter.stat().st_size == 59001752
 
 
 def test_remote_ref_sha_prefers_branch_then_peeled_tag(monkeypatch) -> None:
@@ -491,6 +557,8 @@ def test_gpu_job_installs_sd3_tokenizer_deps_for_cycle() -> None:
     assert "dreamsim==0.2.1" in cycle_block
     assert "sentencepiece==0.2.0" in cycle_block
     assert "protobuf==5.29.3" in cycle_block
+    assert 'path_in_repo=f"run/{name}"' in text
+    assert '("start", "last", "final")' in text
 
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:
@@ -579,6 +647,10 @@ def test_copy_results_recopy_does_not_nest_job_dir(monkeypatch, tmp_path) -> Non
         "mendel.vast_job.remote_train_files",
         lambda *args, **kwargs: {"metrics.jsonl": 3},
     )
+    monkeypatch.setattr(
+        "mendel.vast_job.remote_job_files",
+        lambda *args, **kwargs: {"DONE": 0, "EXIT": 2, "run.log": 13},
+    )
     local_dir = tmp_path / "vast-68088297"
     local_dir.mkdir()
     first = copy_results(
@@ -628,6 +700,7 @@ def test_copy_results_keeps_train_success_if_job_log_copy_fails(monkeypatch, tmp
         "mendel.vast_job.remote_train_files",
         lambda *args, **kwargs: {"metrics.jsonl": 3},
     )
+    monkeypatch.setattr("mendel.vast_job.remote_job_files", lambda *args, **kwargs: None)
     copied = copy_results(
         67056362,
         tmp_path / "vast-67056362",
