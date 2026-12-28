@@ -19,6 +19,7 @@ from mendel.vast_job import (
     offer_ok,
     copy_results,
     copy_remote_file_chunked,
+    decode_cli_output,
     parse_remote_train_listing,
     remote_file_chunk_command,
     parse_ssh_url,
@@ -49,17 +50,34 @@ def test_vast_error_is_transient_detects_dns_failures() -> None:
 def test_run_vast_retries_transient_dns_errors(monkeypatch) -> None:
     calls = {"n": 0}
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output):
         calls["n"] += 1
         if calls["n"] < 3:
-            return SimpleNamespace(returncode=1, stdout="", stderr="getaddrinfo failed")
-        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"getaddrinfo failed")
+        return SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
 
     monkeypatch.setattr("mendel.vast_job.find_vastai", lambda: "vastai")
     monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
     monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
     assert run_vast(["show", "instances"]) == "[]"
     assert calls["n"] == 3
+
+
+def test_decode_cli_output_replaces_invalid_utf8() -> None:
+    assert decode_cli_output(b"[]\r\n") == "[]\r\n"
+    assert "\ufffd" in decode_cli_output(b"Vast \x90 table")
+    assert decode_cli_output(None) == ""
+
+
+def test_run_vast_decodes_non_utf8_table_output(monkeypatch) -> None:
+    def fake_run(command, capture_output):
+        return SimpleNamespace(returncode=0, stdout=b"GPU \x90 RTX", stderr=b"")
+
+    monkeypatch.setattr("mendel.vast_job.find_vastai", lambda: "vastai")
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    text = run_vast(["show", "instances"], raw=False)
+    assert "GPU" in text
+    assert "RTX" in text
 
 
 def test_require_remote_hub_raises_when_probe_fails(monkeypatch) -> None:
@@ -414,7 +432,7 @@ def test_copy_results_succeeds_when_train_files_arrive(monkeypatch, tmp_path) ->
             self.stdout = ""
             self.stderr = "" if code == 0 else "Connection closed"
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output, text=False):
         src = command[-2]
         dst = Path(command[-1])
         if "outputs/paper1/train" in src:
@@ -450,7 +468,7 @@ def test_copy_results_rejects_empty_train_dir(monkeypatch, tmp_path) -> None:
             self.stdout = ""
             self.stderr = "" if code == 0 else "Connection closed"
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output, text=False):
         src = command[-2]
         dst = Path(command[-1])
         if "outputs/paper1/train" in src:
@@ -632,7 +650,7 @@ def test_copy_results_recopy_does_not_nest_job_dir(monkeypatch, tmp_path) -> Non
             self.stdout = ""
             self.stderr = ""
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output, text=False):
         src = command[-2]
         dst = Path(command[-1])
         if "outputs/paper1/train" in src:
@@ -685,7 +703,7 @@ def test_copy_results_keeps_train_success_if_job_log_copy_fails(monkeypatch, tmp
             self.stdout = ""
             self.stderr = "" if code == 0 else "Connection closed"
 
-    def fake_run(command, capture_output, text):
+    def fake_run(command, capture_output, text=False):
         src = command[-2]
         dst = Path(command[-1])
         if "outputs/paper1/train" in src:

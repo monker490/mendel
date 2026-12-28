@@ -55,16 +55,27 @@ def vast_error_is_transient(detail: str) -> bool:
     return re.search(r"\b50[234]\b", text) is not None
 
 
+def decode_cli_output(value: str | bytes | None) -> str:
+    """Decode Vast or SSH CLI bytes without crashing on Windows code pages."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
 def run_vast(args: list[str], *, raw: bool = True) -> str:
     command = [find_vastai(), *args]
     if raw and "--raw" not in command:
         command.append("--raw")
     last_error: RuntimeError | None = None
     for attempt in range(6):
-        completed = subprocess.run(command, capture_output=True, text=True)
+        completed = subprocess.run(command, capture_output=True)
+        stdout = decode_cli_output(completed.stdout)
+        stderr = decode_cli_output(completed.stderr)
         if completed.returncode == 0:
-            return completed.stdout
-        detail = (completed.stderr or completed.stdout or "").strip()
+            return stdout
+        detail = (stderr or stdout).strip()
         last_error = RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
         if attempt == 5 or not vast_error_is_transient(detail):
             raise last_error
@@ -382,11 +393,12 @@ def wait_for_ssh(
         probe = subprocess.run(
             [*ssh_base(key, user, host, port), "echo", "ssh-ok"],
             capture_output=True,
-            text=True,
         )
-        if probe.returncode == 0 and "ssh-ok" in probe.stdout:
+        stdout = decode_cli_output(probe.stdout)
+        stderr = decode_cli_output(probe.stderr)
+        if probe.returncode == 0 and "ssh-ok" in stdout:
             return
-        last_error = (probe.stderr or probe.stdout or "").strip()
+        last_error = (stderr or stdout).strip()
         if last_error:
             print(f"ssh not ready yet: {last_error.splitlines()[-1]}", flush=True)
         time.sleep(10)
@@ -723,11 +735,12 @@ def scp_with_retries(
         completed = subprocess.run(
             [*scp_base(key, port), src, str(dst)],
             capture_output=True,
-            text=True,
         )
         if completed.returncode == 0:
             return ""
-        last_error = (completed.stderr or completed.stdout or "").strip()
+        last_error = (
+            decode_cli_output(completed.stderr) or decode_cli_output(completed.stdout)
+        ).strip()
         if attempt + 1 < max(attempts, 1):
             time.sleep(8)
     return last_error or "scp failed"

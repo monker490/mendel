@@ -26,6 +26,12 @@ def test_vast_train_cycle_keeps_judge_skipped(monkeypatch) -> None:
     assert seen == {"skip_cycle": False, "skip_judge": True, "debug": True}
 
 
+def test_vast_train_cycle_alone_keeps_judge_skipped(monkeypatch) -> None:
+    seen = _capture_vast_train(monkeypatch)
+    vast_train(["--debug", "--max-steps", "8", "--cycle"])
+    assert seen == {"skip_cycle": False, "skip_judge": True, "debug": True}
+
+
 def test_vast_train_full_reward_enables_cycle_and_judge(monkeypatch) -> None:
     seen = _capture_vast_train(monkeypatch)
     vast_train(["--debug", "--max-steps", "8", "--full-reward"])

@@ -41,6 +41,32 @@ def test_require_training_models_skips_cycle_and_judge(monkeypatch) -> None:
     assert seen == [("debug-policy", "config.json")]
 
 
+def test_require_training_models_checks_judge_and_cycle(monkeypatch) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def fake_download(*, repo_id: str, filename: str) -> str:
+        seen.append((repo_id, filename))
+        return filename
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
+    require_training_models(
+        {
+            "debug_policy_model": "debug-policy",
+            "policy_model": "paper-policy",
+            "judge_model": "judge",
+            "text_to_image_model": "sd3",
+        },
+        debug=True,
+        skip_cycle=False,
+        skip_judge=False,
+    )
+    assert seen == [
+        ("debug-policy", "config.json"),
+        ("judge", "config.json"),
+        ("sd3", "model_index.json"),
+    ]
+
+
 def test_upload_run_to_hub_uploads_checkpoint_backups(monkeypatch, tmp_path: Path) -> None:
     uploaded: list[tuple[str, str]] = []
 
