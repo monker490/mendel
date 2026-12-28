@@ -36,15 +36,41 @@ def find_vastai() -> str:
     raise RuntimeError("vastai CLI is not installed or not on PATH")
 
 
+def vast_error_is_transient(detail: str) -> bool:
+    text = detail.lower()
+    needles = (
+        "getaddrinfo failed",
+        "nameresolutionerror",
+        "failed to resolve",
+        "connectionerror",
+        "max retries exceeded",
+        "timed out",
+        "temporarily unavailable",
+        "connection reset",
+        "network is unreachable",
+        "502",
+        "503",
+        "504",
+    )
+    return any(needle in text for needle in needles)
+
+
 def run_vast(args: list[str], *, raw: bool = True) -> str:
     command = [find_vastai(), *args]
     if raw and "--raw" not in command:
         command.append("--raw")
-    completed = subprocess.run(command, capture_output=True, text=True)
-    if completed.returncode != 0:
+    last_error: RuntimeError | None = None
+    for attempt in range(4):
+        completed = subprocess.run(command, capture_output=True, text=True)
+        if completed.returncode == 0:
+            return completed.stdout
         detail = (completed.stderr or completed.stdout or "").strip()
-        raise RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
-    return completed.stdout
+        last_error = RuntimeError(f"vastai {' '.join(args)} failed: {detail}")
+        if attempt == 3 or not vast_error_is_transient(detail):
+            raise last_error
+        time.sleep(2**attempt)
+    assert last_error is not None
+    raise last_error
 
 
 def parse_json(text: str) -> Any:
@@ -288,6 +314,33 @@ def ssh_base(key: Path, user: str, host: str, port: str) -> list[str]:
         "UserKnownHostsFile=" + str(Path.home() / ".ssh" / "known_hosts"),
         f"{user}@{host}",
     ]
+
+
+def require_remote_hub(key: Path, user: str, host: str, port: str) -> None:
+    """Fail before training if the GPU machine cannot reach Hugging Face."""
+    probe = (
+        "python - <<'PY'\n"
+        "import urllib.error\n"
+        "import urllib.request\n"
+        "urls = [\n"
+        "    'https://huggingface.co',\n"
+        "    'https://datasets-server.huggingface.co/rows?dataset=metmuseum/openaccess"
+        "&config=default&split=train&offset=0&length=1',\n"
+        "]\n"
+        "for url in urls:\n"
+        "    try:\n"
+        "        urllib.request.urlopen(url, timeout=30)\n"
+        "    except urllib.error.HTTPError:\n"
+        "        pass\n"
+        "print('HUB_OK')\n"
+        "PY"
+    )
+    try:
+        output = ssh_capture(key, user, host, port, probe, retries=3)
+    except RuntimeError as exc:
+        raise RuntimeError(f"GPU machine cannot reach Hugging Face: {exc}") from exc
+    if "HUB_OK" not in output:
+        raise RuntimeError("GPU machine cannot reach Hugging Face")
 
 
 def wait_for_ssh(
@@ -957,6 +1010,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
             ssh_url = run_vast(["ssh-url", str(instance_id)], raw=False).strip()
             user, host, port = parse_ssh_url(ssh_url)
             wait_for_ssh(key, user, host, port, instance_id=instance_id)
+            require_remote_hub(key, user, host, port)
             ssh_ready = True
             boot_error = None
             break

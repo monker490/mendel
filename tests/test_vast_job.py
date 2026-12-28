@@ -27,9 +27,47 @@ from mendel.vast_job import (
     scp_base,
     ssh_capture,
     ssh_run,
+    require_remote_hub,
+    run_vast,
+    vast_error_is_transient,
     wait_for_remote_job,
     wait_for_ssh,
 )
+
+
+def test_vast_error_is_transient_detects_dns_failures() -> None:
+    assert vast_error_is_transient("Failed to resolve 'console.vast.ai' ([Errno 11001] getaddrinfo failed)")
+    assert vast_error_is_transient("HTTPSConnectionPool: Max retries exceeded")
+    assert vast_error_is_transient("offer 1 is not rentable") is False
+
+
+def test_run_vast_retries_transient_dns_errors(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def fake_run(command, capture_output, text):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return SimpleNamespace(returncode=1, stdout="", stderr="getaddrinfo failed")
+        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+    monkeypatch.setattr("mendel.vast_job.find_vastai", lambda: "vastai")
+    monkeypatch.setattr("mendel.vast_job.subprocess.run", fake_run)
+    monkeypatch.setattr("mendel.vast_job.time.sleep", lambda _seconds: None)
+    assert run_vast(["show", "instances"]) == "[]"
+    assert calls["n"] == 3
+
+
+def test_require_remote_hub_raises_when_probe_fails(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mendel.vast_job.ssh_capture",
+        lambda *args, **kwargs: "Network is unreachable",
+    )
+    try:
+        require_remote_hub(Path("id_ed25519"), "root", "127.0.0.1", "22")
+    except RuntimeError as exc:
+        assert "Hugging Face" in str(exc)
+    else:
+        raise AssertionError("expected unreachable Hugging Face to fail")
 
 
 def test_gpu_ram_accepts_gb_or_mb() -> None:

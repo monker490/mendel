@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -40,19 +41,32 @@ def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
         length = page_size if remaining is None else min(page_size, remaining + 20)
         if limit is not None and yielded >= limit:
             break
-        response = requests.get(
-            ROWS_URL,
-            params={
-                "dataset": "metmuseum/openaccess",
-                "config": "default",
-                "split": "train",
-                "offset": offset,
-                "length": length,
-            },
-            headers=_auth_headers(),
-            timeout=60,
-        )
-        response.raise_for_status()
+        response = None
+        last_error: Exception | None = None
+        for attempt in range(4):
+            try:
+                response = requests.get(
+                    ROWS_URL,
+                    params={
+                        "dataset": "metmuseum/openaccess",
+                        "config": "default",
+                        "split": "train",
+                        "offset": offset,
+                        "length": length,
+                    },
+                    headers=_auth_headers(),
+                    timeout=60,
+                )
+                response.raise_for_status()
+                last_error = None
+                break
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_error = exc
+                if attempt == 3:
+                    raise
+                time.sleep(2**attempt)
+        if response is None:
+            raise last_error or RuntimeError("dataset viewer request failed")
         rows = [item["row"] for item in response.json().get("rows", [])]
         if not rows:
             break
