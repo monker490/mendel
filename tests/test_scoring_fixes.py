@@ -1,6 +1,6 @@
 import inspect
 
-from mendel.claims import named_details
+from mendel.claims import detail_in_text, named_details
 from mendel.cycle import dropped_named_details, score_cycle_text, sd3_visible_text
 from mendel.generate import greedy_generation_kwargs
 from mendel.judge import (
@@ -154,3 +154,69 @@ def test_gated_caption_does_not_keep_previous_cycle_prompt() -> None:
     trainer._attach_score_details(image=None, scored=[gated])
     assert gated.cycle_prompt == ""
     assert gated.cycle_prompt != "previous teapot prompt"
+
+
+def test_clip_spaced_digits_still_count_as_the_named_marking() -> None:
+    assert detail_in_text("45", "the number 4 5 is visible")
+    assert not detail_in_text("45", "the number 4 56 is visible")
+    caption = 'A short caption with the number "45" on the rim.'
+    visible = 'a short caption with the number 4 5 on the rim.'
+    assert dropped_named_details(caption, visible) == []
+    scored, _ = score_cycle_text(caption, 0.61, visible)
+    assert scored == 0.61
+
+
+class _SpacedClipTokenizer:
+    def __call__(
+        self,
+        text: str,
+        truncation: bool = False,
+        max_length: int | None = None,
+        add_special_tokens: bool = True,
+    ) -> dict[str, list[str]]:
+        pieces = list(text)
+        if truncation and max_length is not None:
+            pieces = pieces[: int(max_length)]
+        return {"input_ids": pieces}
+
+    def decode(self, ids: list[str], skip_special_tokens: bool = True) -> str:
+        return " ".join(ids)
+
+
+class _PlainTokenizer:
+    def __call__(
+        self,
+        text: str,
+        truncation: bool = False,
+        max_length: int | None = None,
+        add_special_tokens: bool = True,
+    ) -> dict[str, list[str]]:
+        pieces = text.split()
+        if truncation and max_length is not None:
+            pieces = pieces[: int(max_length)]
+        return {"input_ids": pieces}
+
+    def decode(self, ids: list[str], skip_special_tokens: bool = True) -> str:
+        return " ".join(ids)
+
+
+def test_clip_truncation_wins_even_when_decoded_text_is_longer() -> None:
+    caption = CAPTION_45
+    visible = sd3_visible_text(
+        caption,
+        clip_tokenizer=_SpacedClipTokenizer(),
+        t5_tokenizer=_PlainTokenizer(),
+    )
+    assert "45" not in visible.replace(" ", "")
+    assert visible != caption
+    scored, recorded = score_cycle_text(caption, 0.53, visible)
+    assert recorded == visible
+    assert scored == 0.0
+
+
+def test_judge_json_missing_scores_is_a_recorded_parse_failure() -> None:
+    parsed = parse_judge_payload('{"atomic_assertions": []}')
+    assert parsed["parse_ok"] is False
+    assert parsed["parse_error"]
+    assert linguistic_score(parsed) == 0.0
+    assert linguistic_score(parsed) != 0.1

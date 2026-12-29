@@ -52,10 +52,16 @@ def named_details(text: str) -> list[str]:
 
 
 def detail_in_text(detail: str, text: str) -> bool:
-    """True when `detail` appears in `text`. Digit strings do not match a longer number."""
+    """True when `detail` appears in `text`. Digit strings do not match a longer number.
+
+    CLIP decoding often inserts spaces between digits, so `45` also matches `4 5`.
+    """
     if not detail:
         return False
     haystack = text or ""
     if re.fullmatch(r"\d+(?:\.\d+)?", detail):
-        return re.search(rf"(?<![\d.]){re.escape(detail)}(?![\d.])", haystack) is not None
+        if re.search(rf"(?<![\d.]){re.escape(detail)}(?![\d.])", haystack) is not None:
+            return True
+        spaced = r"\s*".join(re.escape(char) for char in detail)
+        return re.search(rf"(?<![\d.]){spaced}(?![\d.])", haystack) is not None
     return detail in haystack

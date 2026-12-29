@@ -68,6 +68,13 @@ def failed_judge_parse(payload: str, error: BaseException | str) -> dict[str, An
 def parse_judge_payload(payload: str) -> dict[str, Any]:
     try:
         parsed = parse_judge_json(payload)
+        missing = [
+            key
+            for key in ("atomic_assertions", "clarity_score", "fluency_score", "coherency_score")
+            if key not in parsed
+        ]
+        if missing:
+            raise KeyError(f"judge JSON missing {', '.join(missing)}")
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         return failed_judge_parse(payload, exc)
     parsed = dict(parsed)

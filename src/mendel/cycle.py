@@ -81,6 +81,26 @@ def truncate_to_token_limit(
     return _decode_prefix(caption, tokens, int(max_tokens))
 
 
+def _encoder_truncated(
+    text: str,
+    *,
+    max_tokens: int,
+    tokenizer: Any = None,
+    approx_tokens: Callable[[str], list[str]] | None = None,
+) -> bool:
+    caption = text or ""
+    if tokenizer is not None:
+        encoded = tokenizer(caption, truncation=False, add_special_tokens=True)
+        input_ids = encoded["input_ids"]
+        if hasattr(input_ids, "tolist"):
+            input_ids = input_ids.tolist()
+        if input_ids and isinstance(input_ids[0], list):
+            input_ids = input_ids[0]
+        return len(input_ids) > int(max_tokens)
+    tokenize = approx_tokens or approx_clip_tokens
+    return len(tokenize(caption)) > int(max_tokens)
+
+
 def sd3_visible_text(
     caption: str,
     *,
@@ -100,9 +120,23 @@ def sd3_visible_text(
         tokenizer=t5_tokenizer,
         approx_tokens=approx_t5_tokens,
     )
-    if len(clip_text) <= len(t5_text):
+    # CLIP's 77-token window is the tighter SD3 limit. Prefer that truncated
+    # text even when CLIP decoding inserts spaces and makes the string longer.
+    if _encoder_truncated(
+        caption,
+        max_tokens=CLIP_MAX_TOKENS,
+        tokenizer=clip_tokenizer,
+        approx_tokens=approx_clip_tokens,
+    ):
         return clip_text
-    return t5_text
+    if _encoder_truncated(
+        caption,
+        max_tokens=T5_MAX_TOKENS,
+        tokenizer=t5_tokenizer,
+        approx_tokens=approx_t5_tokens,
+    ):
+        return t5_text
+    return caption
 
 
 def dropped_named_details(caption: str, visible: str) -> list[str]:
