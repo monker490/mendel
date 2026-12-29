@@ -2,6 +2,8 @@
 
 This note compiles the Vast debug runs that exist on disk. These are pilot numbers from `Qwen/Qwen2.5-VL-3B-Instruct`, not journal results. Held-out test evaluation, the zero-shot baseline, and the 8B paper model have not been run.
 
+The earlier full-reward runs used the scoring on `main`. Instance 68656809 used the scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Those later scores are not directly comparable to the earlier overnight run.
+
 Sources are the copied metrics under `outputs/paper1/vast-<instance>/`. Values below are taken from those `summary.json` and `metrics.jsonl` files.
 
 ## Protocol used by the debug jobs
@@ -144,6 +146,41 @@ What did not move: step 12 val 0.7799504467419215 and step 16 val 0.754613152100
 
 Some captions also exceeded SD3 T5's default 256-token window, in addition to the CLIP 77-token truncation.
 
+### Instance 68656809, 16 steps, scoring fixes
+
+- Command: `python -m mendel vast-train --debug --max-steps 16 --full-reward --ref cursor/paper1-scoring-fixes-c52c --yes`
+- Ref: `cursor/paper1-scoring-fixes-c52c` at `e553c0830529e035a1515e94033c4d5200b2bf8b`
+- GPU: NVIDIA A100X, 81920 MiB
+- Job window: 5:31:35 PM PT to 6:37:45 PM PT on 2026-12-28
+- Summary: `skip_cycle` false, `skip_judge` false, `best_step` 8, `best_val_reward` 0.6901724440710885, stop `max_steps`
+- Copied adapters: `start/`, `best/`, `last/`, and `final/` are each 59001752 bytes
+- Metrics file: 901197 bytes
+- Job `EXIT` was 0. The instance was destroyed after the copy.
+
+This run used the new scoring: validation decode is greedy, cycle is scored on the text SD3 can read, and a named marking that truncation drops loses cycle credit. Start val was 0.44517225742340094, best was 0.6901724440710885 at step 8, and final was 0.6380756752831596 at step 16. These scores are not directly comparable to the earlier overnight run on instance 68499286, which used the earlier scoring and recorded start val 0.571124849319458, best 0.792537966966629 at step 8, and final 0.7546131521004897 at step 16.
+
+The log shows the 3B policy loading 2 checkpoint shards, the 7B judge fetching 5 files and loading 5 shards, and SD3 fetching 26 files and loading all 9 pipeline components. Both the judge and SD3 loaded. The log warned that `do_sample` was `False` while `temperature` was `1e-06`, which matches pinned greedy validation decode. Every validation caption recorded `judge_parse_ok` true.
+
+| Step | Val reward | Mean English | Mean cycle | Mean precision | English pass |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.44517225742340094 | 0.65 | 0.1254306435585022 | 0.6666666666666666 | 0.75 |
+| 4 | 0.6333059382438659 | 0.775 | 0.3145148456096649 | 0.9166666666666666 | 1.0 |
+| 8 | 0.6901724440710885 | 0.75 | 0.4999846816062927 | 0.8839285714285714 | 1.0 |
+| 12 | 0.5950086808204651 | 0.85 | 0.18908420205116272 | 0.88125 | 1.0 |
+| 16 | 0.6380756752831596 | 0.75 | 0.3362606167793274 | 0.9285714285714286 | 1.0 |
+
+Start English pass was 0.75. Object 216 was gated: English 0.4, cycle 0.0, precision 0.0, gated true, reward 0.12. Its saved `cycle_prompt` is the previous teapot prompt, not the armchair caption. The other start captions were object 126 reward 0.7406890296936035, object 151 reward 0.38, and object 205 reward 0.54.
+
+Train rewards on the sixteen scored groups: step 1 0.5852853615640046, step 2 0.8320366009840598, step 3 0.42691933035850516, step 4 0.6384321801544545, step 5 0.35459291747638155, step 6 0.7989997804164887, step 7 0.5665118157786208, step 8 0.5116418434040888, step 9 0.7148093883480344, step 10 0.6876668445553099, step 11 0.4769061325277601, step 12 0.4685032624006271, step 13 0.5296813637302036, step 14 0.6265377595878782, step 15 0.4954116429885228, step 16 0.5264455830612224. Step times were 156.054 to 223.134 seconds.
+
+Object 126 kept a crack caption through step 8. Start, step 4, and step 8 describe a horizontal crack and do not name a number. Those three evals share cycle 0.5017225742340088, precision 1.0, and reward 0.7406890296936035. Steps 12 and 16 name `"45"` and a hole. `"456"` did not appear. At steps 12 and 16, `cycle_prompt` ends before the `"45"` sentence, and cycle scored 0.0. Precision was 0.9 at step 12 and 1.0 at step 16. The judge marked the `"45"` claim verified at step 16.
+
+Two scoring bugs showed up in this run. Apostrophes were treated as quotes. Step 8 object 216 uses `chair's` twice, stayed ungated, and cycle scored 0.0 after extraction treated the span between those apostrophes as a named detail that the truncated prompt did not contain. Century numbers such as 18 and 19 were treated as named details. Start object 151 names the 18th or 19th century, start object 205 names the 19th century, both `cycle_prompt` strings stop before those numbers, and both ungated cycle scores were 0.0.
+
+What moved: step 4 val 0.6333059382438659 and step 8 val 0.6901724440710885 both beat the gated start. Best is step 8 at 0.6901724440710885. English pass rose from 0.75 at start to 1.0 at steps 4, 8, 12, and 16. Through step 8, object 126 stayed on the crack caption.
+
+What did not move: step 12 val 0.5950086808204651 and step 16 val 0.6380756752831596 stayed below the step 8 best, so the saved checkpoint is step 8, not the last step. After step 8, object 126 named `"45"`, and cycle scored 0.0 because truncation dropped that marking. These remain debug pilot numbers under the new scoring.
+
 ## Blockers cleared
 
 - Vast debug training, result copy, and GPU destroy now complete for English-only, CycleCap, and full-reward jobs.
@@ -161,4 +198,5 @@ Some captions also exceeded SD3 T5's default 256-token window, in addition to th
 - A longer full-reward debug run beyond these 16 steps, if the 16-step pilot is still treated as a debug result rather than a paper training run.
 - Paper model `Qwen/Qwen3-VL-8B-Instruct`.
 - SD3 prompt windows: CLIP 77 tokens and T5 256 tokens can drop the tail of long museum descriptions.
+- Scoring-fix follow-ups from instance 68656809: apostrophes treated as quotes, and century numbers treated as named details. Object 126 still named `"45"` at steps 12 and 16 after holding a crack caption through step 8.
 - No journal numbers are claimed from these debug pilots.
