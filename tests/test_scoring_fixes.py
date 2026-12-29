@@ -1,5 +1,6 @@
 import inspect
 
+from mendel.claims import named_details
 from mendel.cycle import dropped_named_details, score_cycle_text, sd3_visible_text
 from mendel.generate import greedy_generation_kwargs
 from mendel.judge import (
@@ -9,6 +10,7 @@ from mendel.judge import (
     parse_judge_payload,
     precision_score,
 )
+from mendel.rewards import ScoredCaption
 from mendel.train import PolicyTrainer
 
 
@@ -102,3 +104,53 @@ def test_judge_parse_failure_is_retried_or_recorded() -> None:
     assert silent["parse_ok"] is False
     assert "clarity_score" not in silent
     assert JUDGE_MAX_NEW_TOKENS > 400
+
+
+def test_apostrophes_are_not_quoted_named_details() -> None:
+    caption = (
+        "The chair's luxurious appearance is clear. "
+        "The legs add to the chair's classic and refined aesthetic."
+    )
+    assert named_details(caption) == []
+    scored, _ = score_cycle_text(caption, 0.62)
+    assert scored == 0.62
+
+
+def test_century_numbers_are_not_named_details_but_quoted_markings_are() -> None:
+    century = (
+        "The chair has a classic look, possibly the 18th or 19th century, "
+        "and the teapot is possibly from the 19th century."
+    )
+    assert named_details(century) == []
+    scored, _ = score_cycle_text(century, 0.54)
+    assert scored == 0.54
+    assert named_details(CAPTION_45) == ["45"]
+    assert named_details(CAPTION_456) == ["456"]
+    visible = sd3_visible_text(CAPTION_45)
+    scored_marked, _ = score_cycle_text(CAPTION_45, 0.53, visible)
+    assert scored_marked == 0.0
+
+
+def test_gated_caption_does_not_keep_previous_cycle_prompt() -> None:
+    trainer = PolicyTrainer.__new__(PolicyTrainer)
+    trainer.cycle_fn = type(
+        "Cycle",
+        (),
+        {
+            "cycle_prompts": {"previous teapot caption": "previous teapot prompt"},
+            "last_cycle_prompt": "previous teapot prompt",
+        },
+    )()
+    trainer.judge = None
+    trainer.skip_judge = True
+    gated = ScoredCaption(
+        text="The image shows an armchair with a rich, ornate design.",
+        english=0.4,
+        cycle=0.0,
+        precision=0.0,
+        gated=True,
+        length_masked=False,
+    )
+    trainer._attach_score_details(image=None, scored=[gated])
+    assert gated.cycle_prompt == ""
+    assert gated.cycle_prompt != "previous teapot prompt"

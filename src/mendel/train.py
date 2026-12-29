@@ -366,11 +366,17 @@ class PolicyTrainer:
 
     def _attach_score_details(self, image: Any, scored: list[ScoredCaption]) -> None:
         cycle_prompts = getattr(self.cycle_fn, "cycle_prompts", None) or {}
+        visible_prompt = getattr(self.cycle_fn, "visible_prompt", None)
         for item in scored:
             if item.text in cycle_prompts:
                 item.cycle_prompt = str(cycle_prompts[item.text])
-            elif getattr(self.cycle_fn, "last_cycle_prompt", None) and len(scored) == 1:
-                item.cycle_prompt = str(self.cycle_fn.last_cycle_prompt)
+            elif item.gated:
+                # Cycle was skipped. Do not reuse the previous image's prompt.
+                item.cycle_prompt = ""
+            elif callable(visible_prompt):
+                item.cycle_prompt = str(visible_prompt(item.text))
+            else:
+                item.cycle_prompt = ""
             if self.judge is None or self.skip_judge:
                 continue
             parsed = self.judge.judge(image, item.text)
