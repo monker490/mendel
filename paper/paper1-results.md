@@ -2,7 +2,7 @@
 
 This note compiles the Vast debug runs that exist on disk. These are pilot numbers from `Qwen/Qwen2.5-VL-3B-Instruct`, not journal results. Held-out test evaluation, the zero-shot baseline, and the 8B paper model have not been run.
 
-The earlier full-reward runs used the scoring on `main`. Instance 68656809 used the scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Those later scores are not directly comparable to the earlier overnight run.
+The earlier full-reward runs used the scoring on `main`. Instance 68656809 used the scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Instance 68668148 used the bugfixed scoring on the same branch at `961ab42`. Those later scores are not directly comparable to the earlier overnight run. The two scoring-fix starts are also not a clean comparison, because 68668148 includes the apostrophe, century, and gated `cycle_prompt` fixes.
 
 Sources are the copied metrics under `outputs/paper1/vast-<instance>/`. Values below are taken from those `summary.json` and `metrics.jsonl` files.
 
@@ -181,6 +181,41 @@ What moved: step 4 val 0.6333059382438659 and step 8 val 0.6901724440710885 both
 
 What did not move: step 12 val 0.5950086808204651 and step 16 val 0.6380756752831596 stayed below the step 8 best, so the saved checkpoint is step 8, not the last step. After step 8, object 126 named `"45"`, and cycle scored 0.0 because truncation dropped that marking. These remain debug pilot numbers under the new scoring.
 
+### Instance 68668148, 16 steps, bugfixed scoring
+
+- Command: `python -m mendel vast-train --debug --max-steps 16 --full-reward --ref cursor/paper1-scoring-fixes-c52c --yes`
+- Ref: `cursor/paper1-scoring-fixes-c52c` at `961ab429313406338028b736e5f0d3fc4bd1c3bf`
+- GPU: NVIDIA A100 80GB PCIe, 81920 MiB
+- Job window: 6:53:51 PM PT to 7:58:13 PM PT on 2026-12-28
+- Summary: `skip_cycle` false, `skip_judge` false, `best_step` 16, `best_val_reward` 0.7626918256282806, stop `max_steps`
+- Copied adapters: `start/`, `best/`, `last/`, and `final/` are each 59001752 bytes
+- Metrics file: 893702 bytes
+- Job `EXIT` was 0. The instance was destroyed after the copy.
+
+This run used the bugfixed scoring at `961ab42`. Run 68656809 used `e553c08`, before the apostrophe, century, and gated `cycle_prompt` fixes, so the two starts are not a clean comparison. Start val was 0.6047838095823923. The curve fell at step 4 to 0.45816951990127563, then rose through step 8 0.7195129466056824, step 12 0.7264385056495668, and step 16 0.7626918256282806. Best is step 16. English pass was 0.75, 0.5, 1.0, 1.0, and 1.0.
+
+The log shows the 3B policy loading 2 checkpoint shards, the 7B judge fetching 5 files and loading 5 shards, and SD3 fetching 26 files and loading all 9 pipeline components. Both the judge and SD3 loaded. The log warned that `do_sample` was `False` while `temperature` was `1e-06`, which matches pinned greedy validation decode. Every validation caption recorded `judge_parse_ok` true.
+
+| Step | Val reward | Mean English | Mean cycle | Mean precision | English pass |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.6047838095823923 | 0.675 | 0.46404285728931427 | 0.7222222222222222 | 0.75 |
+| 4 | 0.45816951990127563 | 0.625 | 0.3016737997531891 | 0.5 | 0.5 |
+| 8 | 0.7195129466056824 | 0.8 | 0.49096986651420593 | 0.94375 | 1.0 |
+| 12 | 0.7264385056495668 | 0.775 | 0.5082837641239166 | 0.96875 | 1.0 |
+| 16 | 0.7626918256282806 | 0.75 | 0.6254795640707016 | 0.9583333333333334 | 1.0 |
+
+Start English pass was 0.75. Object 216 was gated: English 0.3, cycle 0.0, precision 0.0, gated true, reward 0.09, and `cycle_prompt` empty. The other start captions were object 126 reward 0.7281132125854493, object 151 reward 0.7626098696390788, and object 205 reward 0.8384121561050415. Step 4 English pass was 0.5 because objects 151 and 216 were gated, both with empty `cycle_prompt`.
+
+Train rewards on the sixteen scored groups: step 1 0.5781868619690924, step 2 0.8264387404460174, step 3 0.5272979597668899, step 4 0.521240366155451, step 5 0.4400701871657754, step 6 0.6689700752780551, step 7 0.7686468023061752, step 8 0.6182816174200603, step 9 0.27561461968081336, step 10 0.7176603374156085, step 11 0.7264794552326201, step 12 0.7047344571352004, step 13 0.4406286488260541, step 14 0.35881444513797756, step 15 0.4409771343072255, step 16 0.6446746594410439. Step times were 138.992 to 240.753 seconds.
+
+Apostrophes and century numbers no longer zeroed cycle. Start object 205 names the 19th century, `cycle_prompt` stops before that number, and cycle scored 0.7460303902626038. Step 8 object 151 contains `chair's`, stayed ungated, and cycle scored 0.6054123640060425. Step 12 objects 151, 205, and 216 name centuries and keep cycle 0.6733312606811523, 0.7377488613128662, and 0.622054934501648. Step 16 object 151 names the 18th or 19th century and cycle scored 0.6659801006317139. Gated captions saved an empty `cycle_prompt`: start object 216, step 4 object 151, and step 4 object 216.
+
+Object 126 still changed its marking. Start, step 4, and step 16 describe a horizontal crack and share cycle 0.47028303146362305, precision 1.0, and reward 0.7281132125854493. Steps 8 and 12 name `"45"` and a hole. `"456"` did not appear. At steps 8 and 12, `cycle_prompt` ends before the `"45"` sentence, and cycle scored 0.0. Precision was 0.9 at step 8 and 1.0 at step 12.
+
+What moved: after the step 4 drop, validation reward rose at steps 8, 12, and 16. Best is step 16 at 0.7626918256282806. English pass reached 1.0 at steps 8, 12, and 16. Apostrophes, century numbers, and gated `cycle_prompt` recording no longer matched the 68656809 bugs.
+
+What did not move: object 126 still switched between a crack and `"45"`. When `"45"` was truncated, cycle scored 0.0. These remain debug pilot numbers under the bugfixed scoring.
+
 ## Blockers cleared
 
 - Vast debug training, result copy, and GPU destroy now complete for English-only, CycleCap, and full-reward jobs.
@@ -199,4 +234,5 @@ What did not move: step 12 val 0.5950086808204651 and step 16 val 0.638075675283
 - Paper model `Qwen/Qwen3-VL-8B-Instruct`.
 - SD3 prompt windows: CLIP 77 tokens and T5 256 tokens can drop the tail of long museum descriptions.
 - Scoring-fix follow-ups from instance 68656809: apostrophes treated as quotes, and century numbers treated as named details. Object 126 still named `"45"` at steps 12 and 16 after holding a crack caption through step 8.
+- Instance 68668148 used the bugfixed scoring. Apostrophes and century numbers no longer zeroed cycle, and gated captions saved an empty `cycle_prompt`. Object 126 still changed its marking: crack at start, step 4, and step 16; `"45"` at steps 8 and 12, where truncation set cycle to 0.
 - No journal numbers are claimed from these debug pilots.
