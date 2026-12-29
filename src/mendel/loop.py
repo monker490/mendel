@@ -6,6 +6,25 @@ from typing import Any
 
 from mendel.stopping import EarlyStopping
 
+
+def _score_metrics_row(item: Any) -> dict[str, Any]:
+    if not hasattr(item, "text"):
+        return {"text": str(item)}
+    return {
+        "text": item.text,
+        "english": getattr(item, "english", None),
+        "cycle": getattr(item, "cycle", None),
+        "precision": getattr(item, "precision", None),
+        "gated": getattr(item, "gated", None),
+        "length_masked": getattr(item, "length_masked", None),
+        "cycle_prompt": getattr(item, "cycle_prompt", None),
+        "judge_json": getattr(item, "judge_json", None),
+        "judge_raw": getattr(item, "judge_raw", None),
+        "atomic_assertions": getattr(item, "atomic_assertions", None),
+        "judge_parse_ok": getattr(item, "judge_parse_ok", None),
+        "judge_parse_error": getattr(item, "judge_parse_error", None),
+    }
+
 SampleFn = Callable[[dict[str, Any]], list[str]]
 ScoreFn = Callable[[dict[str, Any], list[str]], tuple[list[Any], list[float], float]]
 UpdateFn = Callable[[dict[str, Any], list[str], list[float]], dict[str, float]]
@@ -58,6 +77,7 @@ def run_training_loop(
             "captions": captions,
             "advantages": advantages,
             "n_scored": len(scored),
+            "scores": [_score_metrics_row(item) for item in scored],
             "seconds": round(time.perf_counter() - step_started, 3),
         }
 

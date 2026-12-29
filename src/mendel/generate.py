@@ -8,6 +8,21 @@ _PROCESSOR_CACHE: dict[int, tuple[Any, Any]] = {}
 SEQUENCE_KEYS = ("attention_mask", "mm_token_type_ids", "token_type_ids")
 
 
+def greedy_generation_kwargs(
+    *,
+    max_new_tokens: int,
+    logits_processor: Any = None,
+) -> dict[str, Any]:
+    """Validation decode settings. Pin greedy search so a Hub generation_config cannot turn sampling on."""
+    kwargs: dict[str, Any] = {
+        "max_new_tokens": int(max_new_tokens),
+        "do_sample": False,
+    }
+    if logits_processor is not None:
+        kwargs["logits_processor"] = logits_processor
+    return kwargs
+
+
 def with_eos(token_ids: list[int], eos_id: int | None) -> list[int]:
     ids = [int(token_id) for token_id in token_ids]
     if eos_id is not None and (not ids or ids[-1] != int(eos_id)):

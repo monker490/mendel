@@ -9,12 +9,18 @@ from mendel.config import load_config
 from mendel.cycle import CycleScorer
 from mendel.data import load_rgb, read_jsonl
 from mendel.english import caption_is_usable, heuristic_english_score
-from mendel.generate import SEQUENCE_KEYS, latin_logits_processor, trim_completion_ids, with_eos
+from mendel.generate import (
+    SEQUENCE_KEYS,
+    greedy_generation_kwargs,
+    latin_logits_processor,
+    trim_completion_ids,
+    with_eos,
+)
 from mendel.hub import require_training_models
 from mendel.judge import JudgeScorer
 from mendel.loop import run_training_loop
 from mendel.policy_loss import grpo_clip_loss, weighted_reward
-from mendel.rewards import RewardConfig, ScoredCaption, score_group
+from mendel.rewards import RewardConfig, ScoredCaption, advantages_from_scored, score_group
 from mendel.stopping import EarlyStopping
 
 
@@ -215,8 +221,10 @@ class PolicyTrainer:
         with torch.no_grad():
             output_ids = self.model.generate(
                 **inputs,
-                max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
-                logits_processor=self._latin_processor,
+                **greedy_generation_kwargs(
+                    max_new_tokens=int(self.grpo_cfg.get("max_new_tokens", 220)),
+                    logits_processor=self._latin_processor,
+                ),
             )
         completion_ids = trim_completion_ids(
             [int(token_id) for token_id in output_ids[0, prompt_len:].tolist()],
@@ -351,7 +359,67 @@ class PolicyTrainer:
             cycle_fn=cycle_fn,
             precision_fn=precision_fn,
         )
+        self._attach_score_details(image, scored)
+        if any(item.judge_parse_ok is False for item in scored):
+            advantages = advantages_from_scored(scored, self.reward_cfg)
         return scored, advantages, mean_group_reward(scored, self.reward_cfg.weights)
+
+    def _attach_score_details(self, image: Any, scored: list[ScoredCaption]) -> None:
+        cycle_prompts = getattr(self.cycle_fn, "cycle_prompts", None) or {}
+        for item in scored:
+            if item.text in cycle_prompts:
+                item.cycle_prompt = str(cycle_prompts[item.text])
+            elif getattr(self.cycle_fn, "last_cycle_prompt", None) and len(scored) == 1:
+                item.cycle_prompt = str(self.cycle_fn.last_cycle_prompt)
+            if self.judge is None or self.skip_judge:
+                continue
+            parsed = self.judge.judge(image, item.text)
+            item.judge_json = {
+                key: parsed.get(key)
+                for key in (
+                    "atomic_assertions",
+                    "clarity_score",
+                    "fluency_score",
+                    "coherency_score",
+                    "parse_ok",
+                    "parse_error",
+                    "parse_attempts",
+                    "raw_payload",
+                )
+                if key in parsed
+            }
+            item.judge_raw = parsed.get("raw_payload")
+            item.atomic_assertions = list(parsed.get("atomic_assertions") or [])
+            item.judge_parse_ok = bool(parsed.get("parse_ok", True))
+            item.judge_parse_error = parsed.get("parse_error")
+            if item.judge_parse_ok is False:
+                item.english = 0.0
+                item.cycle = 0.0
+                item.precision = 0.0
+                item.gated = True
+
+    def _caption_metrics_row(
+        self,
+        record: dict[str, Any],
+        caption: str,
+        scored: ScoredCaption,
+        reward: float,
+    ) -> dict[str, Any]:
+        return {
+            "object_id": record.get("object_id"),
+            "caption": caption,
+            "english": scored.english,
+            "cycle": scored.cycle,
+            "precision": scored.precision,
+            "gated": scored.gated,
+            "reward": reward,
+            "cycle_prompt": scored.cycle_prompt,
+            "judge_json": scored.judge_json,
+            "judge_raw": scored.judge_raw,
+            "atomic_assertions": scored.atomic_assertions,
+            "judge_parse_ok": scored.judge_parse_ok,
+            "judge_parse_error": scored.judge_parse_error,
+        }
 
     def update(self, record: dict[str, Any], captions: list[str], advantages: list[float]) -> dict[str, float]:
         import torch
@@ -408,17 +476,7 @@ class PolicyTrainer:
             scored, _, group_reward = self.score(record, [caption])
             rewards.append(group_reward)
             passes.append(0.0 if scored[0].gated else 1.0)
-            captions.append(
-                {
-                    "object_id": record.get("object_id"),
-                    "caption": caption,
-                    "english": scored[0].english,
-                    "cycle": scored[0].cycle,
-                    "precision": scored[0].precision,
-                    "gated": scored[0].gated,
-                    "reward": group_reward,
-                }
-            )
+            captions.append(self._caption_metrics_row(record, caption, scored[0], group_reward))
         return {
             "val_reward": float(sum(rewards) / len(rewards)),
             "val_english_pass": float(sum(passes) / len(passes)),
@@ -542,7 +600,7 @@ def train_paper1(
         printable = {
             key: row[key]
             for key in row
-            if key not in {"captions", "advantages", "val_captions"}
+            if key not in {"captions", "advantages", "val_captions", "scores"}
         }
         print(json.dumps(printable), flush=True)
         captions = row.get("captions") or []

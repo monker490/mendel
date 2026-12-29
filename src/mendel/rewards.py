@@ -38,6 +38,12 @@ class ScoredCaption:
     precision: float
     gated: bool
     length_masked: bool
+    judge_json: dict[str, Any] | None = None
+    judge_raw: str | None = None
+    atomic_assertions: list[Any] | None = None
+    judge_parse_ok: bool | None = None
+    judge_parse_error: str | None = None
+    cycle_prompt: str | None = None
 
 
 def length_mask(texts: Sequence[str], low: float, high: float) -> list[bool]:
@@ -97,3 +103,13 @@ def score_group(
     }
     advantages = decoupled_advantages(table, cfg.weights)
     return scored, advantages.tolist()
+
+
+def advantages_from_scored(scored: Sequence[ScoredCaption], config: RewardConfig | None = None) -> list[float]:
+    cfg = config or RewardConfig()
+    table = {
+        "english": [item.english for item in scored],
+        "cycle": [item.cycle for item in scored],
+        "precision": [item.precision for item in scored],
+    }
+    return decoupled_advantages(table, cfg.weights).tolist()
