@@ -2,7 +2,7 @@
 
 This note compiles the Vast debug runs that exist on disk. These are pilot numbers from `Qwen/Qwen2.5-VL-3B-Instruct`, not journal results. Held-out test evaluation, the zero-shot baseline, and the 8B paper model have not been run.
 
-The earlier full-reward runs used the scoring on `main`. Instance 68656809 used the scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Instance 68668148 used the bugfixed scoring on the same branch at `961ab42`. Those later scores are not directly comparable to the earlier overnight run. The two scoring-fix starts are also not a clean comparison, because 68668148 includes the apostrophe, century, and gated `cycle_prompt` fixes.
+The earlier full-reward runs used the scoring that was on `main` at `88254b310b9645f06aee460ba80090b752344269`, before the scoring fixes. Instance 68656809 used the first scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Instance 68668148 used the bugfixed scoring on that branch at `961ab42`. PR #8 later merged those fixes to `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`, after review commit `96924b8` kept CLIP truncation and spaced digits from hiding named markings. These debug runs were not repeated on that later commit. Scores from the scoring-fix runs are not directly comparable to the earlier overnight run. The two scoring-fix starts are also not a clean comparison, because 68668148 includes the apostrophe, century, and gated `cycle_prompt` fixes.
 
 Sources are the copied metrics under `outputs/paper1/vast-<instance>/`. Values below are taken from those `summary.json` and `metrics.jsonl` files.
 
@@ -22,7 +22,7 @@ English-only debug runs skip CycleCap and the judge. English is then the heurist
 
 CycleCap debug runs that skipped the judge left precision at 0, so the reward ceiling was 0.70.
 
-The full-reward debug runs turned both CycleCap and the judge on. English then came from the judge, precision was scored, and the reward ceiling was 1.00.
+The full-reward debug runs turned both CycleCap and the judge on. English then came from the judge, precision was scored, and the reward ceiling was 1.00. The scoring-fix jobs also pinned greedy validation decode and scored cycle on the truncated text SD3 received. The earlier full-reward jobs used the scoring that was on `main` before those fixes.
 
 ## English-only runs
 
@@ -192,7 +192,7 @@ What did not move: step 12 val 0.5950086808204651 and step 16 val 0.638075675283
 - Metrics file: 893702 bytes
 - Job `EXIT` was 0. The instance was destroyed after the copy.
 
-This run used the bugfixed scoring at `961ab42`. Run 68656809 used `e553c08`, before the apostrophe, century, and gated `cycle_prompt` fixes, so the two starts are not a clean comparison. Start val was 0.6047838095823923. The curve fell at step 4 to 0.45816951990127563, then rose through step 8 0.7195129466056824, step 12 0.7264385056495668, and step 16 0.7626918256282806. Best is step 16. English pass was 0.75, 0.5, 1.0, 1.0, and 1.0.
+This run used the bugfixed scoring at `961ab42`. Run 68656809 used `e553c08`, before the apostrophe, century, and gated `cycle_prompt` fixes, so the two starts are not a clean comparison. The later review commit `96924b8` is on `main` at `b2c9a16`, and this debug run was not repeated on that commit. Start val was 0.6047838095823923. The curve fell at step 4 to 0.45816951990127563, then rose through step 8 0.7195129466056824, step 12 0.7264385056495668, and step 16 0.7626918256282806. Best is step 16. English pass was 0.75, 0.5, 1.0, 1.0, and 1.0.
 
 The log shows the 3B policy loading 2 checkpoint shards, the 7B judge fetching 5 files and loading 5 shards, and SD3 fetching 26 files and loading all 9 pipeline components. Both the judge and SD3 loaded. The log warned that `do_sample` was `False` while `temperature` was `1e-06`, which matches pinned greedy validation decode. Every validation caption recorded `judge_parse_ok` true.
 
@@ -225,6 +225,7 @@ What did not move: object 126 still switched between a crack and `"45"`. When `"
 - SD3 tokenizer dependencies are installed on CycleCap jobs.
 - The 3B debug stack can load the policy, the 7B judge, and SD3 together on an 80 GB GPU.
 - PR #6 merged to `main` at `88254b310b9645f06aee460ba80090b752344269`.
+- PR #8 merged the scoring fixes to `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`.
 
 ## What remains
 
@@ -233,6 +234,6 @@ What did not move: object 126 still switched between a crack and `"45"`. When `"
 - A longer full-reward debug run beyond these 16 steps, if the 16-step pilot is still treated as a debug result rather than a paper training run.
 - Paper model `Qwen/Qwen3-VL-8B-Instruct`.
 - SD3 prompt windows: CLIP 77 tokens and T5 256 tokens can drop the tail of long museum descriptions.
-- Scoring-fix follow-ups from instance 68656809: apostrophes treated as quotes, and century numbers treated as named details. Object 126 still named `"45"` at steps 12 and 16 after holding a crack caption through step 8.
-- Instance 68668148 used the bugfixed scoring. Apostrophes and century numbers no longer zeroed cycle, and gated captions saved an empty `cycle_prompt`. Object 126 still changed its marking: crack at start, step 4, and step 16; `"45"` at steps 8 and 12, where truncation set cycle to 0.
+- The apostrophe, century, and gated `cycle_prompt` bugs seen on instance 68656809 were fixed before instance 68668148, and those fixes are on `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`.
+- Object 126 still changed its marking on both scoring-fix runs. On 68656809 it named `"45"` at steps 12 and 16 after a crack caption through step 8. On 68668148 it was a crack at start, step 4, and step 16, and `"45"` at steps 8 and 12. When truncation dropped `"45"`, cycle scored 0. That truncation penalty is the merged scoring behavior.
 - No journal numbers are claimed from these debug pilots.
