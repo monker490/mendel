@@ -43,7 +43,7 @@ The policy then generates 8 completions with sampling on, temperature `0.9`, and
 
 The prompt tokens are discarded. Only the newly generated description is kept.
 
-On a validation check, the policy writes one greedy caption instead: temperature off, most likely next token each time. That is the model's current best single description, used only for scoring progress.
+On a validation check, the policy writes one greedy caption instead: `do_sample=False` is passed explicitly, temperature off, most likely next token each time. The trainer does not inherit `do_sample` from the model's `generation_config`. That is the model's current best single description, used only for scoring progress.
 
 ### 2. Score each description
 
@@ -51,15 +51,15 @@ Each of the 8 descriptions is scored on its own. The image is the same for the w
 
 **Length mask.** Count the words in each description. If a description is shorter than half the group median, or longer than twice the group median, its English score is set to 0. This stops the group from being won by a one-word label or a long ramble.
 
-**English.** On a full GPU run, the frozen judge reads the image and the description and returns clarity, fluency, and coherence from 1 to 10. Those three numbers are averaged and scaled to `[0, 1]`. The judge is told to score language only, not whether the description matches the image.
+**English.** On a full GPU run, the frozen judge reads the image and the description and returns clarity, fluency, and coherence from 1 to 10. Those three numbers are averaged and scaled to `[0, 1]`. The judge is told to score language only, not whether the description matches the image. The raw judge JSON, including atomic assertions, is saved with the score. If that JSON cannot be parsed, the judge retries. If the retry also fails, the score is recorded as failed with the parse error. A parse failure is not treated as clarity, fluency, and coherency of 1.
 
 If the judge is skipped, a local English heuristic is used instead. That heuristic checks word count, Latin script, repetition, and whether the text looks like sentences. Any non-Latin letters, including a few Chinese characters inside an otherwise English sentence, score 0. A reply that says the model cannot see the image also scores 0. Sampling itself is limited to Latin tokens, and a mixed-script or refusal caption is resampled, so the policy cannot switch into Chinese mid-caption. The user prompt stays `Describe what you see.`
 
 **English gate.** If English is below `0.55`, the description is gated. Cycle and precision are then set to 0. A description has to be readable English before visual match or claim precision can help it.
 
-**CycleCap.** If the description passed the gate, Stable Diffusion 3 draws a new image from that description alone. DreamSim compares the reconstruction with the original Met image. The cycle score is `1 - DreamSim distance`, clipped to `[0, 1]`. A description that can rebuild the picture scores higher.
+**CycleCap.** If the description passed the gate, Stable Diffusion 3 draws a new image from the text it actually receives after CLIP 77-token and T5 256-token truncation. DreamSim compares the reconstruction with the original Met image. The cycle score is `1 - DreamSim distance`, clipped to `[0, 1]`. Named markings that truncation dropped lose cycle credit, so a generic prefix cannot keep a high score after the marking is cut. The truncated text SD3 scored is saved with the caption. A description that can rebuild the picture scores higher.
 
-**Precision.** If the description passed the gate, the same judge call that scored English also splits the description into short claims. A claim counts only if a person could point to it in the image and it is actually visible. Precision is the fraction of claims that pass. "A bronze vessel with two handles" can pass. "This object invites contemplation" does not.
+**Precision.** If the description passed the gate, the same judge call that scored English also splits the description into short claims. A claim counts only if a person could point to it in the image and it is actually visible. Precision is the fraction of claims that pass. Named markings such as `"45"` must appear in a verified claim. If the judge marks that marking unverified, or leaves it out, precision cannot stay `1.0`. The saved claims are the record of that check. "A bronze vessel with two handles" can pass. "This object invites contemplation" does not. English stays a language gate for refusals and non-English text. Image accuracy comes from cycle and precision.
 
 Each description now has three numbers: English, cycle, and precision.
 
