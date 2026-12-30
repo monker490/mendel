@@ -39,6 +39,13 @@ python -m mendel build-splits --config configs/paper1.yaml --limit 240 --out dat
 python -m mendel prepare-pilot --config configs/paper1.yaml
 ```
 
+The full unique-image splits omit `--limit` and use `prepare` instead of `prepare-pilot`:
+
+```bash
+python -m mendel build-splits --config configs/paper1.yaml --out data/paper1/splits
+python -m mendel prepare --config configs/paper1.yaml
+```
+
 Training, CycleCap reconstruction, and the zero-shot VLM baseline need a GPU and `pip install -e .[train]`.
 
 ## Training loop
@@ -67,7 +74,13 @@ Actual smoke run:
 python -m mendel vast-train --debug --max-steps 8 --yes
 ```
 
-The remote machine clones the current git branch, unless `--ref` is set. Hugging Face credentials are copied over SSH and are not printed. If the job fails, logs are still copied locally and the instance is destroyed. If training files were written but the local copy fails, the instance is kept until those files can be copied. Results go to the private Hugging Face repo `aryslansid/mendel-paper1` and `outputs/paper1/vast-<instance>/`. The first smoke leaves CycleCap and the judge off. Use `--cycle` to turn CycleCap on while the judge stays skipped, after this Hugging Face account can download `stabilityai/stable-diffusion-3-medium-diffusers`. Use `--full-reward` only when both CycleCap and the judge should run, and only on a GPU with enough memory. `--paper` installs transformers 4.57 so the remote job can load `Qwen/Qwen3-VL-8B-Instruct`.
+The remote machine clones the current git branch, unless `--ref` is set. Hugging Face credentials are copied over SSH and are not printed. If the job fails, logs are still copied locally and the instance is destroyed. If training files were written but the local copy fails, the instance is kept until those files can be copied. Results go to the private Hugging Face repo `aryslansid/mendel-paper1` and `outputs/paper1/vast-<instance>/`. The first smoke leaves CycleCap and the judge off. Use `--cycle` to turn CycleCap on while the judge stays skipped, after this Hugging Face account can download `stabilityai/stable-diffusion-3-medium-diffusers`. Use `--full-reward` only when both CycleCap and the judge should run, and only on a GPU with enough memory.
+
+`--paper` is the non-debug switch. It loads `Qwen/Qwen3-VL-8B-Instruct`, builds the full unique-image splits, downloads the full train, validation, and test images, and scores the complete validation split. Leaving off `--debug` is not enough, because Vast debug still defaults to on. `--paper` without `--max-steps` trains for one epoch of the full train split, unless early stopping fires first. CycleCap and the judge still stay off unless `--full-reward` is set.
+
+```bash
+python -m mendel vast-train --paper --full-reward --ref main
+```
 
 ## Current status
 

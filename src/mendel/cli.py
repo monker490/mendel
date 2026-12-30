@@ -37,6 +37,24 @@ def build_splits(argv: list[str] | None = None) -> None:
         print(f"{name}: {len(records)}")
 
 
+def _prepare_manifests(
+    *,
+    splits: str,
+    images: str,
+    out: str,
+    limits: dict[str, int | None],
+) -> None:
+    image_dir = Path(images)
+    for name, limit in limits.items():
+        records = prepare_split_file(
+            Path(splits) / f"{name}.jsonl",
+            image_dir,
+            Path(out) / f"{name}.jsonl",
+            limit=limit,
+        )
+        print(f"{name}: {len(records)} images")
+
+
 def prepare_pilot(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Download a Paper 1 pilot image set.")
     parser.add_argument("--config", default="configs/paper1.yaml")
@@ -46,20 +64,32 @@ def prepare_pilot(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
-    limits = {
-        "train": int(cfg["pilot"]["download_train"]),
-        "val": int(cfg["pilot"]["download_val"]),
-        "test": int(cfg["pilot"]["download_test"]),
-    }
-    image_dir = Path(args.images)
-    for name, limit in limits.items():
-        records = prepare_split_file(
-            Path(args.splits) / f"{name}.jsonl",
-            image_dir,
-            Path(args.out) / f"{name}.jsonl",
-            limit=limit,
-        )
-        print(f"{name}: {len(records)} images")
+    _prepare_manifests(
+        splits=args.splits,
+        images=args.images,
+        out=args.out,
+        limits={
+            "train": int(cfg["pilot"]["download_train"]),
+            "val": int(cfg["pilot"]["download_val"]),
+            "test": int(cfg["pilot"]["download_test"]),
+        },
+    )
+
+
+def prepare(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Download the full Paper 1 train, validation, and test images.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--splits", default="data/paper1/splits")
+    parser.add_argument("--images", default="data/paper1/images")
+    parser.add_argument("--out", default="data/paper1/manifests")
+    args = parser.parse_args(argv)
+    load_config(args.config)
+    _prepare_manifests(
+        splits=args.splits,
+        images=args.images,
+        out=args.out,
+        limits={"train": None, "val": None, "test": None},
+    )
 
 
 def evaluate(argv: list[str] | None = None) -> None:
@@ -134,8 +164,17 @@ def vast_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--ref", default=None, help="Git branch or tag to clone. Defaults to the current branch.")
     parser.add_argument("--hub-repo", default="aryslansid/mendel-paper1")
     parser.add_argument("--debug", action="store_true", default=True)
-    parser.add_argument("--paper", action="store_true", help="Use the paper model and a 64 GB GPU.")
-    parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument(
+        "--paper",
+        action="store_true",
+        help="Use Qwen3-VL-8B-Instruct, the full unique-image splits, and a 64 GB GPU.",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="Step cap. Debug defaults to 8. --paper defaults to one epoch of the full train split.",
+    )
     parser.add_argument("--skip-cycle", action="store_true", default=True)
     parser.add_argument("--skip-judge", action="store_true", default=True)
     parser.add_argument(
@@ -149,6 +188,8 @@ def vast_train(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.paper:
         args.debug = False
+    elif args.max_steps is None:
+        args.max_steps = 8
     if args.full_reward:
         args.skip_cycle = False
         args.skip_judge = False
@@ -171,6 +212,7 @@ def main(argv: list[str] | None = None) -> None:
         choices=[
             "build-splits",
             "prepare-pilot",
+            "prepare",
             "score-captions",
             "evaluate",
             "baseline",
@@ -183,6 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = {
         "build-splits": build_splits,
         "prepare-pilot": prepare_pilot,
+        "prepare": prepare,
         "score-captions": score_captions,
         "evaluate": evaluate,
         "baseline": baseline,

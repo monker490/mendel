@@ -1133,7 +1133,13 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         "hub_repo": args.hub_repo,
         "ref": args.ref,
         "debug": args.debug,
+        "dataset": "pilot" if args.debug else "full",
         "max_steps": args.max_steps,
+        "max_steps_rule": (
+            "explicit"
+            if args.max_steps is not None
+            else "one epoch of the train split"
+        ),
         "skip_cycle": args.skip_cycle,
         "skip_judge": args.skip_judge,
         "dry_run": not args.yes,

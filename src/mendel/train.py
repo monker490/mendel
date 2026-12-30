@@ -24,6 +24,19 @@ from mendel.rewards import RewardConfig, ScoredCaption, advantages_from_scored, 
 from mendel.stopping import EarlyStopping
 
 
+def select_val_records(
+    records: list[dict[str, Any]],
+    *,
+    debug: bool,
+    val_limit: int | None,
+) -> list[dict[str, Any]]:
+    """Debug runs keep the pilot cap. Full runs score the whole validation split."""
+    if not debug:
+        return list(records)
+    limit = 4 if not val_limit else int(val_limit)
+    return list(records)[:limit]
+
+
 def reward_config_from_yaml(cfg: dict[str, Any]) -> RewardConfig:
     reward = cfg["reward"]
     return RewardConfig(
@@ -565,11 +578,11 @@ def train_paper1(
     val_records = read_jsonl(val_path)
     if not train_records:
         raise RuntimeError(f"no training records in {train_manifest}")
-    val_limit = grpo_cfg.get("val_limit")
-    if debug and not val_limit:
-        val_limit = 4
-    if val_limit:
-        val_records = val_records[: int(val_limit)]
+    val_records = select_val_records(
+        val_records,
+        debug=debug,
+        val_limit=grpo_cfg.get("val_limit"),
+    )
     if not val_records:
         raise RuntimeError(f"no validation records in {val_manifest}")
 

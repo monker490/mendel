@@ -577,6 +577,14 @@ def test_gpu_job_installs_sd3_tokenizer_deps_for_cycle() -> None:
     assert "protobuf==5.29.3" in cycle_block
     assert 'path_in_repo=f"run/{name}"' in text
     assert '("start", "last", "final")' in text
+    debug_block = text.split('if [[ "${MENDEL_DEBUG}" == "1" ]]; then', 1)[1]
+    debug_block, rest = debug_block.split("\nelse\n", 1)
+    full_block = rest.split("\nfi\n", 1)[0]
+    assert 'build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT"' in debug_block
+    assert "prepare-pilot" in debug_block
+    assert "prepare-pilot" not in full_block
+    assert 'build-splits --config "$CONFIG" --out data/paper1/splits' in full_block
+    assert 'python -m mendel prepare --config "$CONFIG"' in full_block
 
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:

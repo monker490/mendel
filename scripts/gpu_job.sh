@@ -112,8 +112,13 @@ if os.environ.get("MENDEL_DEBUG", "1") != "1" and "qwen3_vl" not in CONFIG_MAPPI
     raise SystemExit("Qwen3-VL needs transformers>=4.57.0")
 PY
 
-python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
-python -m mendel prepare-pilot --config "$CONFIG"
+if [[ "${MENDEL_DEBUG}" == "1" ]]; then
+  python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
+  python -m mendel prepare-pilot --config "$CONFIG"
+else
+  python -m mendel build-splits --config "$CONFIG" --out data/paper1/splits
+  python -m mendel prepare --config "$CONFIG"
+fi
 
 train_args=(python -m mendel train --config "$CONFIG" --out "$OUT")
 if [[ "${MENDEL_DEBUG}" == "1" ]]; then
