@@ -59,6 +59,29 @@ def test_vast_train_omitting_debug_keeps_debug_default(monkeypatch) -> None:
     assert seen["paper"] is False
 
 
+def test_vast_train_paper_sets_remote_debug_off(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from mendel.vast_job import remote_env_file
+
+    seen = _capture_vast_train(monkeypatch)
+    vast_train(["--paper", "--full-reward", "--ref", "main"])
+    assert seen["debug"] is False
+    monkeypatch.setattr("mendel.vast_job.hf_token", lambda: "hf_test_token")
+    text = remote_env_file(
+        SimpleNamespace(
+            hub_repo="aryslansid/mendel-paper1",
+            debug=False,
+            max_steps=None,
+            skip_cycle=False,
+            skip_judge=False,
+            config="configs/paper1.yaml",
+        )
+    )
+    assert "export MENDEL_DEBUG=0\n" in text
+    assert "export MENDEL_MAX_STEPS=''\n" in text
+
+
 def test_vast_train_paper_selects_full_run_defaults(monkeypatch) -> None:
     seen = _capture_vast_train(monkeypatch)
     vast_train(["--paper", "--full-reward", "--ref", "main"])

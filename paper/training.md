@@ -31,6 +31,8 @@ Supervised caption training would show the model a museum caption and ask it to 
 
 If `max_steps` is unset, the run uses `epochs * number of train images`. The pilot train set has 16 images, so one epoch is 16 steps unless early stopping fires first.
 
+`prepare` stores each photograph with a long side of at most 1280 pixels. Training already resizes to that cap, and the full unique-image set does not fit on the GPU disk as original downloads.
+
 ## One training step
 
 Step `t` uses train image `(t - 1) mod N`. After the last train image, the loop wraps around to the first image.

@@ -500,12 +500,22 @@ def ssh_capture(
     ).decode("utf-8", "replace")
 
 
+def job_min_disk_gb(args: Any) -> float:
+    """Debug keeps the previous disk request. A full image set needs more room."""
+    if not bool(getattr(args, "debug", True)):
+        return 200.0
+    return 100.0 if not bool(args.skip_cycle) else 80.0
+
+
 def remote_job_timeout_s(args: Any) -> int:
     """Smoke jobs get 3 hours. Longer debug runs scale with max steps.
 
-    Full CycleCap or paper runs get a day.
+    Debug CycleCap runs get a day. A full unique-image run gets three days,
+    because listing, download, and full validation do not fit in 24 hours.
     """
-    if bool(args.debug) and bool(args.skip_cycle) and bool(args.skip_judge):
+    if not bool(args.debug):
+        return 72 * 3600
+    if bool(args.skip_cycle) and bool(args.skip_judge):
         steps = int(getattr(args, "max_steps", None) or 8)
         # 30 minutes of setup plus 3 minutes per GRPO step, with a 3 hour floor.
         scaled = 30 * 60 + steps * 3 * 60
@@ -1121,7 +1131,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
     # CycleCap keeps SD3 and DreamSim resident, and the judge keeps a 7B VLM resident.
     min_gpu_ram = 64.0 if needs_large_gpu else 24.0
-    min_disk = 100.0 if not args.skip_cycle else 80.0
+    min_disk = job_min_disk_gb(args)
     offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     plan = {
@@ -1134,6 +1144,8 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         "ref": args.ref,
         "debug": args.debug,
         "dataset": "pilot" if args.debug else "full",
+        "disk_gb": min_disk,
+        "timeout_s": remote_job_timeout_s(args),
         "max_steps": args.max_steps,
         "max_steps_rule": (
             "explicit"

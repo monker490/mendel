@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ USER_AGENT = "mendel-research/0.1 (museum open-access study)"
 HF_DATASET = "metmuseum/openaccess"
 MET_CACHE_PATH = ROOT / "data" / "met" / "primary-images.jsonl"
 MET_CACHE_DONE_PATH = ROOT / "data" / "met" / "primary-images.done"
+MET_CACHE_VERSION = "catalog-v2"
+DOWNLOAD_ATTEMPTS = 3
 
 
 def primary_image_url(url: str) -> str:
@@ -57,19 +60,32 @@ def read_parquet_image_rows(repo_path: str) -> list[dict[str, Any]]:
     with fs.open(f"datasets/{HF_DATASET}/{repo_path}", "rb") as handle:
         parquet_file = pq.ParquetFile(handle)
         names = set(parquet_file.schema.names)
+        public_col = "isPublicDomain" if "isPublicDomain" in names else None
         if {"objectID", "primaryImage"} <= names:
-            table = parquet_file.read(columns=["objectID", "primaryImage"])
+            columns = ["objectID", "primaryImage"]
             id_col, url_col = "objectID", "primaryImage"
         elif {"Object ID", "url"} <= names:
-            table = parquet_file.read(columns=["Object ID", "url"])
+            columns = ["Object ID", "url"]
             id_col, url_col = "Object ID", "url"
         else:
             raise RuntimeError(f"{repo_path} has no object id and image URL columns")
-    for object_id, url in zip(
-        table.column(id_col).to_pylist(),
+        if public_col:
+            columns.append(public_col)
+        table = parquet_file.read(columns=columns)
+    object_ids = table.column(id_col).to_pylist()
+    flags = (
+        table.column(public_col).to_pylist()
+        if public_col
+        else [True] * len(object_ids)
+    )
+    for object_id, url, is_public in zip(
+        object_ids,
         table.column(url_col).to_pylist(),
+        flags,
         strict=True,
     ):
+        if public_col and not bool(is_public):
+            continue
         image_url = primary_image_url(str(url or ""))
         if object_id is None or not image_url:
             continue
@@ -99,22 +115,20 @@ def _write_cache(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def _cache_is_complete() -> bool:
-    return MET_CACHE_PATH.exists() and MET_CACHE_DONE_PATH.exists()
+    if not MET_CACHE_PATH.exists() or not MET_CACHE_DONE_PATH.exists():
+        return False
+    return MET_CACHE_DONE_PATH.read_text(encoding="utf-8").strip() == MET_CACHE_VERSION
 
 
 def iter_cached_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]] | None:
-    if not MET_CACHE_PATH.exists():
-        return None
-    if limit is None and not _cache_is_complete():
+    if not _cache_is_complete():
         return None
     rows = _read_cached_rows(MET_CACHE_PATH)
-    if limit is not None and len(rows) < limit and not _cache_is_complete():
-        return None
 
     def _iterate() -> Iterator[dict[str, Any]]:
         yielded = 0
         for row in rows:
-            image_url = str(row.get("primaryImage") or "").strip()
+            image_url = primary_image_url(str(row.get("primaryImage") or ""))
             object_id = row.get("objectID")
             if not image_url or object_id is None:
                 continue
@@ -130,9 +144,10 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
     """List Hugging Face Met rows that have an image URL.
 
     The dataset viewer cannot page the complete set: some offsets fail with
-    scan-size errors even at length 1. The parquet shards embed images, but
-    column reads of `Object ID` and `url` list every row without downloading
-    those image bytes. The Met CSV no longer includes image URLs.
+    scan-size errors even at length 1. The catalog parquet shards expose
+    `objectID`, `primaryImage`, and `isPublicDomain`. Column reads list every
+    public-domain image row without downloading the embedded image bytes.
+    The Met CSV no longer includes image URLs.
     """
     rows: list[dict[str, Any]] = []
     files = list_met_parquet_files()
@@ -148,7 +163,7 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
             return rows[:limit]
     _write_cache(MET_CACHE_PATH, rows)
     MET_CACHE_DONE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MET_CACHE_DONE_PATH.write_text("ok\n", encoding="utf-8")
+    MET_CACHE_DONE_PATH.write_text(MET_CACHE_VERSION + "\n", encoding="utf-8")
     print(f"cached {len(rows)} Met objects with primary images", flush=True)
     return rows
 
@@ -179,14 +194,32 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _download_error_is_permanent(exc: requests.RequestException) -> bool:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status in {400, 401, 403, 404, 410}
+
+
 def download_image(url: str, dest: Path, timeout: int = 60) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         return dest
-    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
-    response.raise_for_status()
-    dest.write_bytes(response.content)
-    return dest
+    last_error: requests.RequestException | None = None
+    tmp = dest.with_name(dest.name + ".part")
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+            response.raise_for_status()
+            tmp.write_bytes(response.content)
+            tmp.replace(dest)
+            return dest
+        except requests.RequestException as exc:
+            last_error = exc
+            tmp.unlink(missing_ok=True)
+            if _download_error_is_permanent(exc) or attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            time.sleep(0.5 * attempt)
+    raise last_error or RuntimeError(f"download failed: {url}")
 
 
 MAX_IMAGE_SIDE = 1280

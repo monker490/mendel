@@ -20,6 +20,7 @@ from mendel.vast_job import (
     copy_results,
     copy_remote_file_chunked,
     decode_cli_output,
+    job_min_disk_gb,
     parse_remote_train_listing,
     remote_file_chunk_command,
     parse_ssh_url,
@@ -583,6 +584,7 @@ def test_gpu_job_installs_sd3_tokenizer_deps_for_cycle() -> None:
     assert 'build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT"' in debug_block
     assert "prepare-pilot" in debug_block
     assert "prepare-pilot" not in full_block
+    assert "--limit" not in full_block
     assert 'build-splits --config "$CONFIG" --out data/paper1/splits' in full_block
     assert 'python -m mendel prepare --config "$CONFIG"' in full_block
 
@@ -598,7 +600,18 @@ def test_remote_job_timeout_is_longer_for_full_runs() -> None:
     assert remote_job_timeout_s(sixteen) == 3 * 3600
     assert remote_job_timeout_s(longer) == 30 * 60 + 200 * 3 * 60
     assert remote_job_timeout_s(cycle) == 24 * 3600
-    assert remote_job_timeout_s(full) == 24 * 3600
+    assert remote_job_timeout_s(full) == 72 * 3600
+
+
+def test_full_dataset_requests_more_disk_than_debug() -> None:
+    debug = SimpleNamespace(debug=True, skip_cycle=True)
+    cycle = SimpleNamespace(debug=True, skip_cycle=False)
+    paper = SimpleNamespace(debug=False, skip_cycle=True)
+    paper_full = SimpleNamespace(debug=False, skip_cycle=False)
+    assert job_min_disk_gb(debug) == 80.0
+    assert job_min_disk_gb(cycle) == 100.0
+    assert job_min_disk_gb(paper) == 200.0
+    assert job_min_disk_gb(paper_full) == 200.0
 
 
 def test_parse_remote_train_listing_keeps_spaces_in_names() -> None:
