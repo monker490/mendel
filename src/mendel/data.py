@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Iterator
@@ -114,14 +115,23 @@ def _write_cache(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _cache_is_complete() -> bool:
+def cache_marker(files: list[str]) -> str:
+    digest = hashlib.sha256("\n".join(files).encode("utf-8")).hexdigest()
+    return f"{MET_CACHE_VERSION}:{digest}"
+
+
+def _cache_is_complete(files: list[str]) -> bool:
     if not MET_CACHE_PATH.exists() or not MET_CACHE_DONE_PATH.exists():
         return False
-    return MET_CACHE_DONE_PATH.read_text(encoding="utf-8").strip() == MET_CACHE_VERSION
+    return MET_CACHE_DONE_PATH.read_text(encoding="utf-8").strip() == cache_marker(files)
 
 
-def iter_cached_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]] | None:
-    if not _cache_is_complete():
+def iter_cached_met_rows(
+    limit: int | None = None,
+    files: list[str] | None = None,
+) -> Iterator[dict[str, Any]] | None:
+    shard_files = files if files is not None else list_met_parquet_files()
+    if not _cache_is_complete(shard_files):
         return None
     rows = _read_cached_rows(MET_CACHE_PATH)
 
@@ -163,14 +173,15 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
             return rows[:limit]
     _write_cache(MET_CACHE_PATH, rows)
     MET_CACHE_DONE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MET_CACHE_DONE_PATH.write_text(MET_CACHE_VERSION + "\n", encoding="utf-8")
+    MET_CACHE_DONE_PATH.write_text(cache_marker(files) + "\n", encoding="utf-8")
     print(f"cached {len(rows)} Met objects with primary images", flush=True)
     return rows
 
 
 def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
     """Yield Met rows with a primary image from the Hugging Face parquet files."""
-    cached = iter_cached_met_rows(limit=limit)
+    files = list_met_parquet_files()
+    cached = iter_cached_met_rows(limit=limit, files=files)
     if cached is not None:
         yield from cached
         return
@@ -197,7 +208,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 def _download_error_is_permanent(exc: requests.RequestException) -> bool:
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
-    return status in {400, 401, 403, 404, 410}
+    return status in {400, 401, 404, 410}
 
 
 def download_image(url: str, dest: Path, timeout: int = 60) -> Path:

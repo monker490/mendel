@@ -50,7 +50,7 @@ def _materialize_one(record: dict[str, Any], image_dir: Path) -> dict[str, Any] 
             path.unlink(missing_ok=True)
             raise OSError(f"unreadable image: {path}")
         path = store_training_image(path)
-    except (requests.RequestException, OSError) as exc:
+    except (requests.RequestException, OSError, ValueError) as exc:
         print(f"skip {object_id}: {exc}", flush=True)
         return None
     return {
@@ -84,6 +84,10 @@ def materialize_records(
     if records and not prepared:
         raise RuntimeError(f"no images downloaded from {len(records)} split records")
     skipped = len(records) - len(prepared)
+    if records and len(prepared) * 2 < len(records):
+        raise RuntimeError(
+            f"downloaded only {len(prepared)} of {len(records)} split images"
+        )
     if skipped:
         print(f"skipped {skipped} of {len(records)} images", flush=True)
     return prepared

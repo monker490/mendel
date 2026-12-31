@@ -195,3 +195,28 @@ def test_full_prepare_fails_when_every_download_fails(tmp_path: Path, monkeypatc
         assert "no images downloaded" in str(exc)
     else:
         raise AssertionError("expected a full prepare with no images to fail")
+
+
+def test_full_prepare_fails_when_most_downloads_fail(tmp_path: Path, monkeypatch) -> None:
+    def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
+        if url.endswith("/1.jpg"):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (8, 8), color=(1, 2, 3)).save(dest)
+            return dest
+        raise requests.HTTPError("404")
+
+    monkeypatch.setattr("mendel.prepare.download_image", fake_download)
+    records = [
+        {
+            "object_id": index,
+            "image_url": f"https://images.example/{index}.jpg",
+            "prompt": "Describe what you see.",
+        }
+        for index in (1, 2, 3)
+    ]
+    try:
+        materialize_records(records, tmp_path)
+    except RuntimeError as exc:
+        assert "downloaded only 1 of 3" in str(exc)
+    else:
+        raise AssertionError("expected a mostly failed full prepare to stop")

@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from mendel.data import (
-    MET_CACHE_VERSION,
+    cache_marker,
     download_image,
     fetch_met_image_rows,
     iter_met_rows,
@@ -77,8 +77,45 @@ def test_fetch_met_image_rows_reads_every_parquet_shard(monkeypatch, tmp_path: P
     monkeypatch.setattr("mendel.data.read_parquet_image_rows", fake_read)
     rows = fetch_met_image_rows()
     assert [row["objectID"] for row in rows] == [34, 35, 37]
-    assert (tmp_path / "primary-images.done").read_text(encoding="utf-8").strip() == MET_CACHE_VERSION
+    marker = cache_marker(
+        [
+            "default/train/openaccess-00000-of-00052.parquet",
+            "default/train/openaccess-00001-of-00052.parquet",
+        ]
+    )
+    assert (tmp_path / "primary-images.done").read_text(encoding="utf-8").strip() == marker
     assert list(iter_met_rows()) == rows
+
+
+def test_cache_is_ignored_when_parquet_shards_change(monkeypatch, tmp_path: Path) -> None:
+    _isolate_cache(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "mendel.data.list_met_parquet_files",
+        lambda: ["default/train/openaccess-00000-of-00052.parquet"],
+    )
+    monkeypatch.setattr(
+        "mendel.data.read_parquet_image_rows",
+        lambda _path: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
+    )
+    first = list(iter_met_rows())
+    assert [row["objectID"] for row in first] == [34]
+    monkeypatch.setattr(
+        "mendel.data.list_met_parquet_files",
+        lambda: [
+            "default/train/openaccess-00000-of-00052.parquet",
+            "default/train/openaccess-00001-of-00052.parquet",
+        ],
+    )
+    monkeypatch.setattr(
+        "mendel.data.read_parquet_image_rows",
+        lambda path: (
+            [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}]
+            if path.endswith("00000-of-00052.parquet")
+            else [{"objectID": 37, "primaryImage": "https://images.example/37.jpg"}]
+        ),
+    )
+    rows = list(iter_met_rows())
+    assert [row["objectID"] for row in rows] == [34, 37]
 
 
 def test_stale_cache_version_is_ignored(monkeypatch, tmp_path: Path) -> None:
@@ -268,3 +305,31 @@ def test_download_image_retries_transient_errors(monkeypatch, tmp_path: Path) ->
     assert calls["n"] == 2
     assert dest.read_bytes() == b"ok-image"
     assert not (tmp_path / "34.jpg.part").exists()
+
+
+def test_download_image_retries_forbidden_responses(monkeypatch, tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    class FakeResponse:
+        def __init__(self, status_code: int, content: bytes = b"jpeg") -> None:
+            self.status_code = status_code
+            self.content = content
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                error = requests.HTTPError(f"{self.status_code}")
+                error.response = self
+                raise error
+
+    def fake_get(url, headers, timeout):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return FakeResponse(403)
+        return FakeResponse(200, b"ok-image")
+
+    monkeypatch.setattr("mendel.data.requests.get", fake_get)
+    monkeypatch.setattr("mendel.data.time.sleep", lambda _seconds: None)
+    dest = tmp_path / "35.jpg"
+    download_image("https://images.example/35.jpg", dest)
+    assert calls["n"] == 2
+    assert dest.read_bytes() == b"ok-image"
