@@ -587,6 +587,11 @@ def test_gpu_job_installs_sd3_tokenizer_deps_for_cycle() -> None:
     assert "--limit" not in full_block
     assert 'build-splits --config "$CONFIG" --out data/paper1/splits' in full_block
     assert 'python -m mendel prepare --config "$CONFIG"' in full_block
+    eval_block = text.split('if [[ "${MENDEL_EVAL_ONLY}" == "1" ]]; then', 1)[1]
+    eval_block = eval_block.split("\nelse\n", 1)[0]
+    assert 'python -m mendel prepare --config "$CONFIG" --only val' in eval_block
+    assert "python -m mendel eval-val --config" in eval_block
+    assert "python -m mendel train" not in eval_block
 
 
 def test_remote_job_timeout_is_longer_for_full_runs() -> None:

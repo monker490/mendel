@@ -15,6 +15,7 @@ MENDEL_DEBUG="$(strip_cr "${MENDEL_DEBUG:-1}")"
 MENDEL_MAX_STEPS="$(strip_cr "${MENDEL_MAX_STEPS:-}")"
 MENDEL_SKIP_CYCLE="$(strip_cr "${MENDEL_SKIP_CYCLE:-1}")"
 MENDEL_SKIP_JUDGE="$(strip_cr "${MENDEL_SKIP_JUDGE:-1}")"
+MENDEL_EVAL_ONLY="$(strip_cr "${MENDEL_EVAL_ONLY:-0}")"
 HF_TOKEN="$(strip_cr "${HF_TOKEN:-}")"
 export MENDEL_HUB_REPO="$HUB_REPO"
 export MENDEL_OUT="$OUT"
@@ -112,6 +113,18 @@ if os.environ.get("MENDEL_DEBUG", "1") != "1" and "qwen3_vl" not in CONFIG_MAPPI
     raise SystemExit("Qwen3-VL needs transformers>=4.57.0")
 PY
 
+if [[ "${MENDEL_EVAL_ONLY}" == "1" ]]; then
+  python -m mendel build-splits --config "$CONFIG" --out data/paper1/splits
+  python -m mendel prepare --config "$CONFIG" --only val
+  eval_args=(python -m mendel eval-val --config "$CONFIG" --out "$OUT")
+  if [[ "${MENDEL_SKIP_CYCLE}" == "1" ]]; then
+    eval_args+=(--skip-cycle)
+  fi
+  if [[ "${MENDEL_SKIP_JUDGE}" == "1" ]]; then
+    eval_args+=(--skip-judge)
+  fi
+  "${eval_args[@]}"
+else
 if [[ "${MENDEL_DEBUG}" == "1" ]]; then
   python -m mendel build-splits --config "$CONFIG" --limit "$SPLIT_LIMIT" --out data/paper1/splits
   python -m mendel prepare-pilot --config "$CONFIG"
@@ -138,6 +151,7 @@ if [[ -n "$HUB_REPO" ]]; then
 fi
 
 "${train_args[@]}"
+fi
 
 if [[ -n "$HUB_REPO" ]]; then
   python - <<'PY'

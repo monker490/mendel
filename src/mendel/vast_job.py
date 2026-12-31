@@ -424,6 +424,7 @@ def remote_env_file(args: Any) -> str:
         "MENDEL_MAX_STEPS": "" if args.max_steps is None else str(args.max_steps),
         "MENDEL_SKIP_CYCLE": "1" if args.skip_cycle else "0",
         "MENDEL_SKIP_JUDGE": "1" if args.skip_judge else "0",
+        "MENDEL_EVAL_ONLY": "1" if bool(getattr(args, "eval_only", False)) else "0",
         "MENDEL_CONFIG": args.config,
     }
     return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in pairs.items())
@@ -1131,6 +1132,9 @@ def run_vast_train(args: Any) -> dict[str, Any]:
     needs_large_gpu = (not args.debug) or (not args.skip_cycle) or (not args.skip_judge)
     # CycleCap keeps SD3 and DreamSim resident, and the judge keeps a 7B VLM resident.
     min_gpu_ram = 64.0 if needs_large_gpu else 24.0
+    if bool(getattr(args, "eval_only", False)):
+        # The untrained 8B baseline was asked to use an 80 GB card.
+        min_gpu_ram = 80.0
     min_disk = job_min_disk_gb(args)
     offers = search_offers(min_gpu_ram=min_gpu_ram, min_disk=min_disk)
     offer = pick_offer(offers, min_gpu_ram=min_gpu_ram, min_disk=min_disk)
@@ -1154,6 +1158,7 @@ def run_vast_train(args: Any) -> dict[str, Any]:
         ),
         "skip_cycle": args.skip_cycle,
         "skip_judge": args.skip_judge,
+        "eval_only": bool(getattr(args, "eval_only", False)),
         "dry_run": not args.yes,
     }
     if not args.yes:

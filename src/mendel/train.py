@@ -682,3 +682,139 @@ def train_paper1(
 
     print(json.dumps(summary, indent=2))
     return summary
+
+
+def summarize_eval_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Average the stored per-image validation scores."""
+    if not rows:
+        raise RuntimeError("no validation scores to summarize")
+    n = len(rows)
+    return {
+        "n_scored": n,
+        "val_reward": float(sum(float(row["reward"]) for row in rows) / n),
+        "val_english_pass": float(sum(0.0 if row.get("gated") else 1.0 for row in rows) / n),
+        "val_english": float(sum(float(row["english"]) for row in rows) / n),
+        "val_cycle": float(sum(float(row["cycle"]) for row in rows) / n),
+        "val_precision": float(sum(float(row["precision"]) for row in rows) / n),
+    }
+
+
+def eval_untrained_val(
+    *,
+    config_path: str = "configs/paper1.yaml",
+    val_manifest: str = "data/paper1/manifests/val.jsonl",
+    out_dir: str = "outputs/paper1/train",
+    debug: bool = False,
+    skip_cycle: bool = False,
+    skip_judge: bool = False,
+) -> dict[str, Any]:
+    """Score the untrained policy on validation. Does not train or update LoRA."""
+    require_train_stack()
+    import time
+
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "Paper 1 validation needs a CUDA GPU for greedy captions, CycleCap, and judge scoring."
+        )
+
+    cfg = load_config(config_path)
+    reward_cfg = reward_config_from_yaml(cfg)
+    grpo_cfg = dict(cfg["grpo"])
+    model_name = cfg["debug_policy_model"] if debug else cfg["policy_model"]
+    require_training_models(cfg, debug=debug, skip_cycle=skip_cycle, skip_judge=skip_judge)
+
+    val_path = Path(val_manifest)
+    if not val_path.exists():
+        raise RuntimeError(f"missing validation manifest: {val_path}")
+    val_records = select_val_records(
+        read_jsonl(val_path),
+        debug=debug,
+        val_limit=grpo_cfg.get("val_limit"),
+    )
+    if not val_records:
+        raise RuntimeError(f"no validation records in {val_manifest}")
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    metrics_path = out_path / "metrics.jsonl"
+    done: dict[int, dict[str, Any]] = {}
+    if metrics_path.exists():
+        for line in metrics_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "object_id" in row and "reward" in row:
+                done[int(row["object_id"])] = row
+
+    cycle = None if skip_cycle else CycleScorer(str(cfg["text_to_image_model"]), device="cuda", seed=int(cfg["seed"]))
+    judge = None if skip_judge else JudgeScorer(str(cfg["judge_model"]), device="cuda")
+    trainer = PolicyTrainer(
+        model_name=str(model_name),
+        reward_cfg=reward_cfg,
+        grpo_cfg=grpo_cfg,
+        device="cuda",
+        cycle_fn=cycle,
+        judge=judge,
+        skip_cycle=skip_cycle,
+        skip_judge=skip_judge,
+    )
+    trainer._eval_mode()
+
+    rows: list[dict[str, Any]] = []
+    started = time.perf_counter()
+    with metrics_path.open("a", encoding="utf-8") as handle:
+        for index, record in enumerate(val_records, start=1):
+            object_id = int(record["object_id"])
+            if object_id in done:
+                rows.append(done[object_id])
+                continue
+            image_started = time.perf_counter()
+            caption = trainer.greedy_caption(record)
+            scored, _, group_reward = trainer.score(record, [caption])
+            row = trainer._caption_metrics_row(record, caption, scored[0], group_reward)
+            row["seconds"] = round(time.perf_counter() - image_started, 3)
+            row["index"] = index
+            handle.write(json.dumps(row, ensure_ascii=True) + "\n")
+            handle.flush()
+            rows.append(row)
+            print(
+                json.dumps(
+                    {
+                        "index": index,
+                        "n": len(val_records),
+                        "object_id": object_id,
+                        "reward": group_reward,
+                        "english": scored[0].english,
+                        "cycle": scored[0].cycle,
+                        "precision": scored[0].precision,
+                        "gated": scored[0].gated,
+                        "seconds": row["seconds"],
+                    }
+                ),
+                flush=True,
+            )
+
+    summary = {
+        "model": model_name,
+        "prompt": cfg["prompt"],
+        "trained": False,
+        "skip_cycle": skip_cycle,
+        "skip_judge": skip_judge,
+        "weights": dict(reward_cfg.weights),
+        "n_val": len(val_records),
+        "complete": len(rows) == len(val_records),
+        "seconds": round(time.perf_counter() - started, 3),
+        **summarize_eval_rows(rows),
+    }
+    (out_path / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary, indent=2), flush=True)
+    if not summary["complete"]:
+        raise RuntimeError(
+            f"scored {summary['n_scored']} of {summary['n_val']} validation images"
+        )
+    return summary

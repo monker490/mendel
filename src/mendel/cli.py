@@ -11,7 +11,7 @@ from mendel.metrics import score_caption_row, summarize_scores
 from mendel.prepare import prepare_split_file
 from mendel.rewards import RewardConfig, score_group
 from mendel.splits import build_split_records
-from mendel.train import train_paper1
+from mendel.train import eval_untrained_val, train_paper1
 from mendel.vast_job import run_vast_cleanup, run_vast_train
 
 
@@ -82,13 +82,22 @@ def prepare(argv: list[str] | None = None) -> None:
     parser.add_argument("--splits", default="data/paper1/splits")
     parser.add_argument("--images", default="data/paper1/images")
     parser.add_argument("--out", default="data/paper1/manifests")
+    parser.add_argument(
+        "--only",
+        choices=["train", "val", "test"],
+        default=None,
+        help="Download one full split. The default downloads train, validation, and test.",
+    )
     args = parser.parse_args(argv)
     load_config(args.config)
+    limits = {"train": None, "val": None, "test": None}
+    if args.only:
+        limits = {args.only: None}
     _prepare_manifests(
         splits=args.splits,
         images=args.images,
         out=args.out,
-        limits={"train": None, "val": None, "test": None},
+        limits=limits,
     )
 
 
@@ -130,6 +139,25 @@ def baseline(argv: list[str] | None = None) -> None:
     model_name = cfg["debug_policy_model"] if args.debug else cfg["policy_model"]
     rows = run_baseline(Path(args.manifest), Path(args.out), model_name=str(model_name))
     print(f"wrote {len(rows)} captions to {args.out}")
+
+
+def eval_val(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Score the untrained Paper 1 policy on validation.")
+    parser.add_argument("--config", default="configs/paper1.yaml")
+    parser.add_argument("--val-manifest", default="data/paper1/manifests/val.jsonl")
+    parser.add_argument("--out", default="outputs/paper1/train")
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--skip-cycle", action="store_true")
+    parser.add_argument("--skip-judge", action="store_true")
+    args = parser.parse_args(argv)
+    eval_untrained_val(
+        config_path=args.config,
+        val_manifest=args.val_manifest,
+        out_dir=args.out,
+        debug=args.debug,
+        skip_cycle=args.skip_cycle,
+        skip_judge=args.skip_judge,
+    )
 
 
 def train(argv: list[str] | None = None) -> None:
@@ -185,7 +213,15 @@ def vast_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--full-reward", action="store_true", help="Turn CycleCap and the judge on.")
     parser.add_argument("--yes", action="store_true", help="Actually rent the GPU. Without this flag the command is a dry run.")
     parser.add_argument("--keep-instance", action="store_true")
+    parser.add_argument(
+        "--eval-only",
+        action="store_true",
+        help="Score the untrained paper model on the full validation split. Does not train.",
+    )
     args = parser.parse_args(argv)
+    if args.eval_only:
+        args.paper = True
+        args.full_reward = True
     if args.paper:
         args.debug = False
     elif args.max_steps is None:
@@ -216,6 +252,7 @@ def main(argv: list[str] | None = None) -> None:
             "score-captions",
             "evaluate",
             "baseline",
+            "eval-val",
             "train",
             "vast-train",
             "vast-cleanup",
@@ -229,6 +266,7 @@ def main(argv: list[str] | None = None) -> None:
         "score-captions": score_captions,
         "evaluate": evaluate,
         "baseline": baseline,
+        "eval-val": eval_val,
         "train": train,
         "vast-train": vast_train,
         "vast-cleanup": vast_cleanup,

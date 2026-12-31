@@ -114,6 +114,51 @@ def test_prepare_downloads_every_split_row(monkeypatch, tmp_path: Path) -> None:
     assert seen == {"train": None, "val": None, "test": None}
 
 
+def test_vast_train_eval_only_uses_paper_full_reward(monkeypatch) -> None:
+    seen = _capture_vast_train(monkeypatch)
+
+    def fake_run(args):
+        seen["skip_cycle"] = bool(args.skip_cycle)
+        seen["skip_judge"] = bool(args.skip_judge)
+        seen["debug"] = bool(args.debug)
+        seen["max_steps"] = args.max_steps
+        seen["paper"] = bool(args.paper)
+        seen["eval_only"] = bool(args.eval_only)
+        return seen
+
+    monkeypatch.setattr("mendel.cli.run_vast_train", fake_run)
+    vast_train(["--eval-only", "--ref", "main"])
+    assert seen["eval_only"] is True
+    assert seen["paper"] is True
+    assert seen["debug"] is False
+    assert seen["skip_cycle"] is False
+    assert seen["skip_judge"] is False
+
+
+def test_prepare_only_val_skips_train_and_test(monkeypatch, tmp_path: Path) -> None:
+    seen: dict[str, int | None] = {}
+
+    def fake_prepare(split_path, image_dir, out_path, limit=None):
+        seen[Path(split_path).stem] = limit
+        return [{"object_id": 1}]
+
+    monkeypatch.setattr("mendel.cli.prepare_split_file", fake_prepare)
+    monkeypatch.setattr("mendel.cli.load_config", lambda _path: {})
+    prepare(
+        [
+            "--splits",
+            str(tmp_path),
+            "--images",
+            str(tmp_path / "images"),
+            "--out",
+            str(tmp_path / "manifests"),
+            "--only",
+            "val",
+        ]
+    )
+    assert seen == {"val": None}
+
+
 def test_prepare_pilot_keeps_download_caps(monkeypatch, tmp_path: Path) -> None:
     seen: dict[str, int | None] = {}
 
