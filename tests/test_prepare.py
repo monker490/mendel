@@ -123,6 +123,50 @@ def test_materialize_records_retries_unreadable_download(tmp_path: Path, monkeyp
     assert (tmp_path / "7.jpg").exists()
 
 
+def test_full_val_prepare_replaces_recovered_urls_and_drops_missing(tmp_path: Path, monkeypatch) -> None:
+    from mendel.data import write_jsonl
+    from mendel.prepare import prepare_split_file
+    from mendel.val_repair import VAL_EXCLUDED_OBJECT_IDS, VAL_URL_REPLACEMENTS
+
+    seen: list[str] = []
+
+    def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
+        seen.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (8, 8), color=(1, 2, 3)).save(dest)
+        return dest
+
+    monkeypatch.setattr("mendel.prepare.download_image", fake_download)
+    split = tmp_path / "val.jsonl"
+    write_jsonl(
+        split,
+        [
+            {"object_id": 38112, "image_url": "https://images.example/old.jpg", "prompt": "Describe what you see."},
+            {"object_id": 64448, "image_url": "https://images.example/missing.jpg", "prompt": "Describe what you see."},
+            {"object_id": 1, "image_url": "https://images.example/1.jpg", "prompt": "Describe what you see."},
+        ],
+    )
+    records = prepare_split_file(split, tmp_path / "images", tmp_path / "manifest.jsonl")
+    assert [row["object_id"] for row in records] == [38112, 1]
+    assert seen == [VAL_URL_REPLACEMENTS[38112], "https://images.example/1.jpg"]
+    assert 64448 in VAL_EXCLUDED_OBJECT_IDS
+    assert len(VAL_URL_REPLACEMENTS) == 49
+    assert len(VAL_EXCLUDED_OBJECT_IDS) == 11
+
+
+def test_store_training_image_accepts_pixels_above_pillow_limit(tmp_path: Path, monkeypatch) -> None:
+    from mendel.prepare import image_is_readable, store_training_image
+
+    path = tmp_path / "big.jpg"
+    Image.new("RGB", (40, 40), color=(9, 8, 7)).save(path)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert image_is_readable(path)
+    store_training_image(path, max_side=20)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 178956970)
+    with Image.open(path) as image:
+        assert max(image.size) == 20
+
+
 def test_materialize_records_caps_long_side(tmp_path: Path, monkeypatch) -> None:
     def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)

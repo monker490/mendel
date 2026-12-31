@@ -275,8 +275,25 @@ def download_image(url: str, dest: Path, timeout: int = 60) -> Path:
 MAX_IMAGE_SIDE = 1280
 
 
+def open_image(path: Path) -> Image.Image:
+    """Open a museum image, including files above Pillow's default pixel limit."""
+    try:
+        image = Image.open(path)
+        image.load()
+        return image
+    except Image.DecompressionBombError:
+        previous = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = None
+        try:
+            image = Image.open(path)
+            image.load()
+            return image
+        finally:
+            Image.MAX_IMAGE_PIXELS = previous
+
+
 def load_rgb(path: Path, max_side: int = MAX_IMAGE_SIDE) -> Image.Image:
-    with Image.open(path) as image:
+    with open_image(path) as image:
         rgb = image.convert("RGB")
     rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     return rgb

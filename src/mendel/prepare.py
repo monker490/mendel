@@ -7,17 +7,18 @@ from typing import Any
 import requests
 from PIL import Image, UnidentifiedImageError
 
-from mendel.data import MAX_IMAGE_SIDE, download_image, read_jsonl, write_jsonl
+from mendel.data import MAX_IMAGE_SIDE, download_image, open_image, read_jsonl, write_jsonl
+from mendel.val_repair import repair_val_records
 
 PREPARE_WORKERS = 8
 
 
 def image_is_readable(path: Path) -> bool:
     try:
-        with Image.open(path) as image:
+        with open_image(path) as image:
             image.load()
         return True
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         return False
 
 
@@ -27,7 +28,7 @@ def local_image_path(image_dir: Path, object_id: int) -> Path:
 
 def store_training_image(path: Path, max_side: int = MAX_IMAGE_SIDE) -> Path:
     """Keep the long side at the training cap so the full set fits the GPU disk."""
-    with Image.open(path) as image:
+    with open_image(path) as image:
         rgb = image.convert("RGB")
         if max(rgb.size) <= max_side:
             return path
@@ -98,6 +99,9 @@ def prepare_split_file(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    records = materialize_records(read_jsonl(split_path), image_dir, limit=limit)
+    records = read_jsonl(split_path)
+    if limit is None and split_path.name == "val.jsonl":
+        records = repair_val_records(records)
+    records = materialize_records(records, image_dir, limit=limit)
     write_jsonl(out_path, records)
     return records
