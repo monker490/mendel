@@ -23,13 +23,15 @@ Supervised caption training would show the model a museum caption and ask it to 
 
 1. Load `configs/paper1.yaml`.
 2. Read the train and validation manifests.
-3. Cap validation to `val_limit` images. The pilot uses 4.
+3. On a debug run, cap validation to `val_limit` images. The pilot uses 4. A full run scores the complete validation split.
 4. Check Hugging Face access to the policy, and unless skipped, the judge and CycleCap reconstructor.
 5. Load the policy. The CycleCap reconstructor and the judge load on first use.
 6. Open a fresh `outputs/paper1/train/metrics.jsonl`.
 7. Score the validation images once with the untrained policy, save `start/`, and treat that validation reward as the first best score.
 
 If `max_steps` is unset, the run uses `epochs * number of train images`. The pilot train set has 16 images, so one epoch is 16 steps unless early stopping fires first.
+
+`prepare` stores each photograph with a long side of at most 1280 pixels. Training already resizes to that cap, and the full unique-image set does not fit on the GPU disk as original downloads.
 
 ## One training step
 

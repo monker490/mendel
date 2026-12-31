@@ -46,6 +46,8 @@ grpo:
   patience: 3
   min_delta: 0.005
   stop_english_floor: 0.5
+  # Debug and pilot runs cap validation at 4 images. Full non-debug runs ignore this
+  # and score the complete validation split. The protocol does not name a larger fixed size.
   val_limit: 4
 
 eval:
