@@ -2,7 +2,7 @@
 
 This note compiles the Vast debug runs that exist on disk. These are pilot numbers from `Qwen/Qwen2.5-VL-3B-Instruct`, not journal results. Held-out test evaluation, the zero-shot baseline, and the 8B paper model have not been run.
 
-The earlier full-reward runs used the scoring that was on `main` at `88254b310b9645f06aee460ba80090b752344269`, before the scoring fixes. Instance 68656809 used the first scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Instance 68668148 used the bugfixed scoring on that branch at `961ab42`. PR #8 later merged those fixes to `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`, after review commit `96924b8` kept CLIP truncation and spaced digits from hiding named markings. These debug runs were not repeated on that later commit. Scores from the scoring-fix runs are not directly comparable to the earlier overnight run. The two scoring-fix starts are also not a clean comparison, because 68668148 includes the apostrophe, century, and gated `cycle_prompt` fixes.
+The earlier full-reward runs used the scoring that was on `main` at `88254b310b9645f06aee460ba80090b752344269`, before the scoring fixes. Instance 68656809 used the first scoring fixes on `cursor/paper1-scoring-fixes-c52c` at `e553c08`. Instance 68668148 used the bugfixed scoring on that branch at `961ab42`. PR #8 later merged those fixes to `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`, after review commit `96924b8` kept CLIP truncation and spaced digits from hiding named markings. Instance 68668148 was not repeated on that later commit. Instance 68833584 then trained on `main` at `d559de72325f2fe5ede0a569a55a64079925581a`, which already includes those scoring fixes. Scores from the scoring-fix runs are not directly comparable to the earlier overnight run. The two scoring-fix starts are also not a clean comparison, because 68668148 includes the apostrophe, century, and gated `cycle_prompt` fixes. Run 68833584 and run 68668148 share the same start val.
 
 Sources are the copied metrics under `outputs/paper1/vast-<instance>/`. Values below are taken from those `summary.json` and `metrics.jsonl` files.
 
@@ -216,6 +216,44 @@ What moved: after the step 4 drop, validation reward rose at steps 8, 12, and 16
 
 What did not move: object 126 still switched between a crack and `"45"`. When `"45"` was truncated, cycle scored 0.0. These remain debug pilot numbers under the bugfixed scoring.
 
+### Instance 68833584, 24 steps, longer debug run
+
+- Command: `python -m mendel vast-train --debug --max-steps 32 --full-reward --ref main --yes`
+- Ref: `main` at `d559de72325f2fe5ede0a569a55a64079925581a`
+- GPU: NVIDIA A100 80GB PCIe, 81920 MiB
+- Local window: 1:25:34 PM PT to 3:09:24 PM PT on 2026-12-29
+- GPU job window: 1:26:37 PM PT to 3:06:32 PM PT on 2026-12-29
+- Summary: `skip_cycle` false, `skip_judge` false, `best_step` 12, `best_val_reward` 0.7945211696624757, stop `no_val_improvement` at step 24
+- Copied adapters: `start/`, `best/`, `last/`, and `final/` are each 59001752 bytes
+- Metrics file: 1305807 bytes
+- Job `EXIT` was 0. The instance was destroyed after the copy.
+
+This run used the scoring already on `main` at `d559de7`. The command asked for 32 steps. Debug patience 3 stopped the run at step 24, after steps 16, 20, and 24 failed to beat the step 12 best by `min_delta` 0.005. Start val was 0.6047838095823923, the same start as run 68668148. The curve is not monotonic: step 4 rose to 0.7065910947322847, step 8 fell to 0.6323912274837493, step 12 rose to 0.7945211696624757, then steps 16, 20, and 24 fell to 0.732040331363678, 0.6338368356227875, and 0.623090707063675. Best is step 12. English pass was 0.75, 1.0, 0.75, 1.0, 1.0, 0.75, and 0.75.
+
+The best, 0.7945211696624757, beats run 68668148's best of 0.7626918256282806 by 0.03182934403419502. At the shared step 16, this run scored 0.732040331363678, which is lower than 68668148's step 16 best of 0.7626918256282806. The saved checkpoint is step 12, not the last step.
+
+The log shows the 3B policy loading 2 checkpoint shards, the 7B judge fetching 5 files and loading 5 shards, and SD3 fetching 26 files and loading all 9 pipeline components. Both the judge and SD3 loaded. The log warned that `do_sample` was `False` while `temperature` was `1e-06`, which matches pinned greedy validation decode. Every validation caption recorded `judge_parse_ok` true.
+
+| Step | Val reward | Mean English | Mean cycle | Mean precision | English pass |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.6047838095823923 | 0.675 | 0.46404285728931427 | 0.7222222222222222 | 0.75 |
+| 4 | 0.7065910947322847 | 0.775 | 0.49772773683071136 | 0.9166666666666666 | 1.0 |
+| 8 | 0.6323912274837493 | 0.775 | 0.4372280687093735 | 0.75 | 0.75 |
+| 12 | 0.7945211696624757 | 0.85 | 0.614427924156189 | 0.9791666666666666 | 1.0 |
+| 16 | 0.732040331363678 | 0.7000000000000001 | 0.617600828409195 | 0.9166666666666666 | 1.0 |
+| 20 | 0.6338368356227875 | 0.75 | 0.4595920890569687 | 0.75 | 0.75 |
+| 24 | 0.623090707063675 | 0.7250000000000001 | 0.4514767676591873 | 0.75 | 0.75 |
+
+Start English pass was 0.75. Object 216 was gated: English 0.3, cycle 0.0, precision 0.0, gated true, reward 0.09, and `cycle_prompt` empty. The other start captions were object 126 reward 0.7281132125854493, object 151 reward 0.7626098696390788, and object 205 reward 0.8384121561050415. The later English pass values of 0.75 are object 151 gated at English 0.5, with empty `cycle_prompt`, at steps 8, 20, and 24.
+
+Train rewards on the twenty-four scored groups: step 1 0.6502713626623153, step 2 0.8306908929347991, step 3 0.6436261842467568, step 4 0.6611697661876679, step 5 0.39569646834116146, step 6 0.8007386359146662, step 7 0.7470856520804493, step 8 0.6539478721221288, step 9 0.6275241381471806, step 10 0.6216539165128259, step 11 0.6252337937127976, step 12 0.49842098832130427, step 13 0.5909166061878205, step 14 0.4726508589585622, step 15 0.6021956511338552, step 16 0.33707604910646166, step 17 0.6486100232601166, step 18 0.7839539478222529, step 19 0.4945157197388736, step 20 0.5337036728858947, step 21 0.41014155923678863, step 22 0.7173521995544434, step 23 0.6750226259231568, step 24 0.6201575767993927. Step times were 151.478 to 207.61 seconds.
+
+Object 126 named a crack at the best step. Start, step 12, and step 24 describe a horizontal crack and share cycle 0.47028303146362305, precision 1.0, and reward 0.7281132125854493. Steps 8, 16, and 20 also describe a crack. Step 8 cycle was 0.47255945205688477. Step 4 named `"45"` and a hole. `"456"` did not appear. At step 4, `cycle_prompt` ends before the `"45"` sentence, and cycle scored 0.0. Precision at step 4 was 1.0.
+
+What moved: step 4 and step 12 both beat the gated start. Best is step 12 at 0.7945211696624757, above the earlier 16-step best. At the best step, object 126 was back on the crack caption.
+
+What did not move: the curve fell at step 8 and again after step 12, so the run stopped at step 24 for `no_val_improvement`. Step 16 stayed below run 68668148's step 16. Object 126 still named `"45"` at step 4, and truncation set cycle to 0. These remain debug pilot numbers under the scoring on `main`.
+
 ## Blockers cleared
 
 - Vast debug training, result copy, and GPU destroy now complete for English-only, CycleCap, and full-reward jobs.
@@ -231,9 +269,9 @@ What did not move: object 126 still switched between a crack and `"45"`. When `"
 
 - Held-out test metrics from the protocol: English pass rate, DreamSim, pointable precision, SigLIP specificity, caption length, and human pairwise preference.
 - Zero-shot baseline and the planned ablations.
-- A longer full-reward debug run beyond these 16 steps, if the 16-step pilot is still treated as a debug result rather than a paper training run.
 - Paper model `Qwen/Qwen3-VL-8B-Instruct`.
 - SD3 prompt windows: CLIP 77 tokens and T5 256 tokens can drop the tail of long museum descriptions.
 - The apostrophe, century, and gated `cycle_prompt` bugs seen on instance 68656809 were fixed before instance 68668148, and those fixes are on `main` at `b2c9a16bde883f6babaf8106a3beb5fae4574f7f`.
-- Object 126 still changed its marking on both scoring-fix runs. On 68656809 it named `"45"` at steps 12 and 16 after a crack caption through step 8. On 68668148 it was a crack at start, step 4, and step 16, and `"45"` at steps 8 and 12. When truncation dropped `"45"`, cycle scored 0. That truncation penalty is the merged scoring behavior.
+- Object 126 still changed its marking. On 68656809 it named `"45"` at steps 12 and 16 after a crack caption through step 8. On 68668148 it was a crack at start, step 4, and step 16, and `"45"` at steps 8 and 12. On 68833584 it named a crack at the best step, and step 4 named `"45"`, where truncation set cycle to 0. That truncation penalty is the merged scoring behavior.
+- Instance 68833584 ran past 16 steps and stopped at step 24 for `no_val_improvement`. Best is step 12 at 0.7945211696624757. These remain debug pilot numbers.
 - No journal numbers are claimed from these debug pilots.
