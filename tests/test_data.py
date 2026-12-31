@@ -33,6 +33,7 @@ def test_primary_image_url_rewrites_web_large_to_original() -> None:
 def _isolate_cache(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("mendel.data.MET_CACHE_PATH", tmp_path / "primary-images.jsonl")
     monkeypatch.setattr("mendel.data.MET_CACHE_DONE_PATH", tmp_path / "primary-images.done")
+    monkeypatch.setattr("mendel.data.dataset_revision", lambda: "test-rev")
 
 
 def test_list_met_parquet_files_prefers_catalog_shards(monkeypatch) -> None:
@@ -81,7 +82,9 @@ def test_fetch_met_image_rows_reads_every_parquet_shard(monkeypatch, tmp_path: P
         [
             "default/train/openaccess-00000-of-00052.parquet",
             "default/train/openaccess-00001-of-00052.parquet",
-        ]
+        ],
+        "test-rev",
+        3,
     )
     assert (tmp_path / "primary-images.done").read_text(encoding="utf-8").strip() == marker
     assert list(iter_met_rows()) == rows
@@ -116,6 +119,44 @@ def test_cache_is_ignored_when_parquet_shards_change(monkeypatch, tmp_path: Path
     )
     rows = list(iter_met_rows())
     assert [row["objectID"] for row in rows] == [34, 37]
+
+
+def test_cache_is_ignored_when_dataset_revision_changes(monkeypatch, tmp_path: Path) -> None:
+    _isolate_cache(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "mendel.data.list_met_parquet_files",
+        lambda: ["default/train/openaccess-00000-of-00052.parquet"],
+    )
+    monkeypatch.setattr(
+        "mendel.data.read_parquet_image_rows",
+        lambda _path: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
+    )
+    assert [row["objectID"] for row in iter_met_rows()] == [34]
+    monkeypatch.setattr("mendel.data.dataset_revision", lambda: "next-rev")
+    monkeypatch.setattr(
+        "mendel.data.read_parquet_image_rows",
+        lambda _path: [{"objectID": 35, "primaryImage": "https://images.example/35.jpg"}],
+    )
+    assert [row["objectID"] for row in iter_met_rows()] == [35]
+
+
+def test_truncated_cache_is_ignored(monkeypatch, tmp_path: Path) -> None:
+    _isolate_cache(monkeypatch, tmp_path)
+    files = ["default/train/openaccess-00000-of-00052.parquet"]
+    monkeypatch.setattr("mendel.data.list_met_parquet_files", lambda: files)
+    monkeypatch.setattr(
+        "mendel.data.read_parquet_image_rows",
+        lambda _path: [
+            {"objectID": 34, "primaryImage": "https://images.example/34.jpg"},
+            {"objectID": 35, "primaryImage": "https://images.example/35.jpg"},
+        ],
+    )
+    assert [row["objectID"] for row in iter_met_rows()] == [34, 35]
+    (tmp_path / "primary-images.jsonl").write_text(
+        '{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}\n',
+        encoding="utf-8",
+    )
+    assert [row["objectID"] for row in iter_met_rows()] == [34, 35]
 
 
 def test_stale_cache_version_is_ignored(monkeypatch, tmp_path: Path) -> None:

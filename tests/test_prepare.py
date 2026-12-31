@@ -220,3 +220,28 @@ def test_full_prepare_fails_when_most_downloads_fail(tmp_path: Path, monkeypatch
         assert "downloaded only 1 of 3" in str(exc)
     else:
         raise AssertionError("expected a mostly failed full prepare to stop")
+
+
+def test_full_prepare_fails_when_more_than_five_percent_missing(tmp_path: Path, monkeypatch) -> None:
+    def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
+        if url.endswith("/19.jpg") or url.endswith("/20.jpg"):
+            raise requests.HTTPError("404")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (8, 8), color=(1, 2, 3)).save(dest)
+        return dest
+
+    monkeypatch.setattr("mendel.prepare.download_image", fake_download)
+    records = [
+        {
+            "object_id": index,
+            "image_url": f"https://images.example/{index}.jpg",
+            "prompt": "Describe what you see.",
+        }
+        for index in range(1, 21)
+    ]
+    try:
+        materialize_records(records, tmp_path)
+    except RuntimeError as exc:
+        assert "downloaded only 18 of 20" in str(exc)
+    else:
+        raise AssertionError("expected a full prepare missing more than 5 percent to stop")

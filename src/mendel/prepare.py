@@ -84,7 +84,7 @@ def materialize_records(
     if records and not prepared:
         raise RuntimeError(f"no images downloaded from {len(records)} split records")
     skipped = len(records) - len(prepared)
-    if records and len(prepared) * 2 < len(records):
+    if records and len(prepared) * 100 < len(records) * 95:
         raise RuntimeError(
             f"downloaded only {len(prepared)} of {len(records)} split images"
         )

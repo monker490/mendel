@@ -115,15 +115,42 @@ def _write_cache(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def cache_marker(files: list[str]) -> str:
-    digest = hashlib.sha256("\n".join(files).encode("utf-8")).hexdigest()
+def dataset_revision() -> str:
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise RuntimeError(
+            "Listing the full Met image set needs huggingface_hub. "
+            "Install the data extra: pip install -e .[data]"
+        ) from exc
+    revision = HfApi().dataset_info(HF_DATASET).sha
+    if not revision:
+        raise RuntimeError("Hugging Face dataset metmuseum/openaccess has no revision")
+    return str(revision)
+
+
+def cache_marker(files: list[str], revision: str, row_count: int) -> str:
+    payload = f"{revision}\n{row_count}\n" + "\n".join(files)
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return f"{MET_CACHE_VERSION}:{digest}"
+
+
+def _cache_row_count() -> int:
+    if not MET_CACHE_PATH.exists():
+        return 0
+    count = 0
+    with MET_CACHE_PATH.open(encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                count += 1
+    return count
 
 
 def _cache_is_complete(files: list[str]) -> bool:
     if not MET_CACHE_PATH.exists() or not MET_CACHE_DONE_PATH.exists():
         return False
-    return MET_CACHE_DONE_PATH.read_text(encoding="utf-8").strip() == cache_marker(files)
+    marker = cache_marker(files, dataset_revision(), _cache_row_count())
+    return MET_CACHE_DONE_PATH.read_text(encoding="utf-8").strip() == marker
 
 
 def iter_cached_met_rows(
@@ -173,7 +200,10 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
             return rows[:limit]
     _write_cache(MET_CACHE_PATH, rows)
     MET_CACHE_DONE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MET_CACHE_DONE_PATH.write_text(cache_marker(files) + "\n", encoding="utf-8")
+    MET_CACHE_DONE_PATH.write_text(
+        cache_marker(files, dataset_revision(), len(rows)) + "\n",
+        encoding="utf-8",
+    )
     print(f"cached {len(rows)} Met objects with primary images", flush=True)
     return rows
 
