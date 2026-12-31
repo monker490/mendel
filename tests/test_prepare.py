@@ -222,9 +222,9 @@ def test_full_prepare_fails_when_most_downloads_fail(tmp_path: Path, monkeypatch
         raise AssertionError("expected a mostly failed full prepare to stop")
 
 
-def test_full_prepare_fails_when_more_than_five_percent_missing(tmp_path: Path, monkeypatch) -> None:
+def test_full_prepare_fails_when_any_download_is_missing(tmp_path: Path, monkeypatch) -> None:
     def fake_download(url: str, dest: Path, timeout: int = 60) -> Path:
-        if url.endswith("/19.jpg") or url.endswith("/20.jpg"):
+        if url.endswith("/20.jpg"):
             raise requests.HTTPError("404")
         dest.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", (8, 8), color=(1, 2, 3)).save(dest)
@@ -242,6 +242,6 @@ def test_full_prepare_fails_when_more_than_five_percent_missing(tmp_path: Path, 
     try:
         materialize_records(records, tmp_path)
     except RuntimeError as exc:
-        assert "downloaded only 18 of 20" in str(exc)
+        assert "downloaded only 19 of 20" in str(exc)
     else:
-        raise AssertionError("expected a full prepare missing more than 5 percent to stop")
+        raise AssertionError("expected a full prepare with a missing image to stop")

@@ -38,9 +38,10 @@ def _isolate_cache(monkeypatch, tmp_path: Path) -> None:
 
 def test_list_met_parquet_files_prefers_catalog_shards(monkeypatch) -> None:
     class FakeApi:
-        def list_repo_files(self, dataset, repo_type):
+        def list_repo_files(self, dataset, repo_type, revision=None):
             assert dataset == "metmuseum/openaccess"
             assert repo_type == "dataset"
+            assert revision == "test-rev"
             return [
                 "default/train/00000.parquet",
                 "default/train/openaccess-00001-of-00052.parquet",
@@ -49,6 +50,7 @@ def test_list_met_parquet_files_prefers_catalog_shards(monkeypatch) -> None:
             ]
 
     monkeypatch.setattr("huggingface_hub.HfApi", FakeApi)
+    monkeypatch.setattr("mendel.data.dataset_revision", lambda: "test-rev")
     from mendel.data import list_met_parquet_files
 
     assert list_met_parquet_files() == [
@@ -61,13 +63,14 @@ def test_fetch_met_image_rows_reads_every_parquet_shard(monkeypatch, tmp_path: P
     _isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: [
+        lambda _revision=None: [
             "default/train/openaccess-00000-of-00052.parquet",
             "default/train/openaccess-00001-of-00052.parquet",
         ],
     )
 
-    def fake_read(repo_path: str) -> list[dict]:
+    def fake_read(repo_path: str, revision: str | None = None) -> list[dict]:
+        assert revision == "test-rev"
         if repo_path.endswith("00000-of-00052.parquet"):
             return [
                 {"objectID": 34, "primaryImage": "https://images.example/34.jpg"},
@@ -94,24 +97,24 @@ def test_cache_is_ignored_when_parquet_shards_change(monkeypatch, tmp_path: Path
     _isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: ["default/train/openaccess-00000-of-00052.parquet"],
+        lambda _revision=None: ["default/train/openaccess-00000-of-00052.parquet"],
     )
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda _path: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
+        lambda _path, _revision=None: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
     )
     first = list(iter_met_rows())
     assert [row["objectID"] for row in first] == [34]
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: [
+        lambda _revision=None: [
             "default/train/openaccess-00000-of-00052.parquet",
             "default/train/openaccess-00001-of-00052.parquet",
         ],
     )
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda path: (
+        lambda path, _revision=None: (
             [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}]
             if path.endswith("00000-of-00052.parquet")
             else [{"objectID": 37, "primaryImage": "https://images.example/37.jpg"}]
@@ -125,17 +128,17 @@ def test_cache_is_ignored_when_dataset_revision_changes(monkeypatch, tmp_path: P
     _isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: ["default/train/openaccess-00000-of-00052.parquet"],
+        lambda _revision=None: ["default/train/openaccess-00000-of-00052.parquet"],
     )
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda _path: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
+        lambda _path, _revision=None: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
     )
     assert [row["objectID"] for row in iter_met_rows()] == [34]
     monkeypatch.setattr("mendel.data.dataset_revision", lambda: "next-rev")
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda _path: [{"objectID": 35, "primaryImage": "https://images.example/35.jpg"}],
+        lambda _path, _revision=None: [{"objectID": 35, "primaryImage": "https://images.example/35.jpg"}],
     )
     assert [row["objectID"] for row in iter_met_rows()] == [35]
 
@@ -143,10 +146,10 @@ def test_cache_is_ignored_when_dataset_revision_changes(monkeypatch, tmp_path: P
 def test_truncated_cache_is_ignored(monkeypatch, tmp_path: Path) -> None:
     _isolate_cache(monkeypatch, tmp_path)
     files = ["default/train/openaccess-00000-of-00052.parquet"]
-    monkeypatch.setattr("mendel.data.list_met_parquet_files", lambda: files)
+    monkeypatch.setattr("mendel.data.list_met_parquet_files", lambda _revision=None: files)
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda _path: [
+        lambda _path, _revision=None: [
             {"objectID": 34, "primaryImage": "https://images.example/34.jpg"},
             {"objectID": 35, "primaryImage": "https://images.example/35.jpg"},
         ],
@@ -169,11 +172,11 @@ def test_stale_cache_version_is_ignored(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "primary-images.done").write_text("ok\n", encoding="utf-8")
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: ["default/train/openaccess-00000-of-00052.parquet"],
+        lambda _revision=None: ["default/train/openaccess-00000-of-00052.parquet"],
     )
     monkeypatch.setattr(
         "mendel.data.read_parquet_image_rows",
-        lambda _path: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
+        lambda _path, _revision=None: [{"objectID": 34, "primaryImage": "https://images.example/34.jpg"}],
     )
     rows = list(iter_met_rows())
     assert [row["objectID"] for row in rows] == [34]
@@ -183,13 +186,14 @@ def test_iter_met_rows_limit_stops_after_image_rows(monkeypatch, tmp_path: Path)
     _isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "mendel.data.list_met_parquet_files",
-        lambda: [
+        lambda _revision=None: [
             "default/train/openaccess-00000-of-00052.parquet",
             "default/train/openaccess-00001-of-00052.parquet",
         ],
     )
 
-    def fake_read(repo_path: str) -> list[dict]:
+    def fake_read(repo_path: str, revision: str | None = None) -> list[dict]:
+        assert revision == "test-rev"
         if repo_path.endswith("00000-of-00052.parquet"):
             return [
                 {"objectID": 34, "primaryImage": "https://images.example/34.jpg"},
@@ -245,6 +249,7 @@ def test_read_parquet_image_rows_skips_blank_urls(monkeypatch) -> None:
 
     monkeypatch.setattr("pyarrow.parquet.ParquetFile", FakeParquetFile)
     monkeypatch.setattr("huggingface_hub.HfFileSystem", FakeFS)
+    monkeypatch.setattr("mendel.data.dataset_revision", lambda: "test-rev")
     from mendel.data import read_parquet_image_rows
 
     rows = read_parquet_image_rows("default/train/00000.parquet")
@@ -297,6 +302,11 @@ def test_read_parquet_image_rows_keeps_public_domain_catalog_urls(monkeypatch) -
 
     class FakeFS:
         def open(self, path, mode):
+            assert path == (
+                "datasets/metmuseum/openaccess@test-rev/"
+                "default/train/openaccess-00000-of-00052.parquet"
+            )
+
             class Handle:
                 def __enter__(self_inner):
                     return self_inner
@@ -308,6 +318,7 @@ def test_read_parquet_image_rows_keeps_public_domain_catalog_urls(monkeypatch) -
 
     monkeypatch.setattr("pyarrow.parquet.ParquetFile", FakeParquetFile)
     monkeypatch.setattr("huggingface_hub.HfFileSystem", FakeFS)
+    monkeypatch.setattr("mendel.data.dataset_revision", lambda: "test-rev")
     from mendel.data import read_parquet_image_rows
 
     rows = read_parquet_image_rows("default/train/openaccess-00000-of-00052.parquet")

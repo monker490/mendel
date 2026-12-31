@@ -27,7 +27,7 @@ def primary_image_url(url: str) -> str:
     return text.replace("/web-large/", "/original/")
 
 
-def list_met_parquet_files() -> list[str]:
+def list_met_parquet_files(revision: str | None = None) -> list[str]:
     try:
         from huggingface_hub import HfApi
     except ImportError as exc:
@@ -35,9 +35,12 @@ def list_met_parquet_files() -> list[str]:
             "Listing the full Met image set needs huggingface_hub. "
             "Install the data extra: pip install -e .[data]"
         ) from exc
+    pinned = revision or dataset_revision()
     files = [
         path
-        for path in HfApi().list_repo_files(HF_DATASET, repo_type="dataset")
+        for path in HfApi().list_repo_files(
+            HF_DATASET, repo_type="dataset", revision=pinned
+        )
         if path.startswith("default/train/") and path.endswith(".parquet")
     ]
     catalog = [path for path in files if Path(path).name.startswith("openaccess-")]
@@ -47,7 +50,7 @@ def list_met_parquet_files() -> list[str]:
     return files
 
 
-def read_parquet_image_rows(repo_path: str) -> list[dict[str, Any]]:
+def read_parquet_image_rows(repo_path: str, revision: str | None = None) -> list[dict[str, Any]]:
     try:
         import pyarrow.parquet as pq
         from huggingface_hub import HfFileSystem
@@ -57,8 +60,9 @@ def read_parquet_image_rows(repo_path: str) -> list[dict[str, Any]]:
             "Install the data extra: pip install -e .[data]"
         ) from exc
     fs = HfFileSystem()
+    pinned = revision or dataset_revision()
     rows: list[dict[str, Any]] = []
-    with fs.open(f"datasets/{HF_DATASET}/{repo_path}", "rb") as handle:
+    with fs.open(f"datasets/{HF_DATASET}@{pinned}/{repo_path}", "rb") as handle:
         parquet_file = pq.ParquetFile(handle)
         names = set(parquet_file.schema.names)
         public_col = "isPublicDomain" if "isPublicDomain" in names else None
@@ -177,7 +181,10 @@ def iter_cached_met_rows(
     return _iterate()
 
 
-def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
+def fetch_met_image_rows(
+    limit: int | None = None,
+    revision: str | None = None,
+) -> list[dict[str, Any]]:
     """List Hugging Face Met rows that have an image URL.
 
     The dataset viewer cannot page the complete set: some offsets fail with
@@ -187,9 +194,10 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
     The Met CSV no longer includes image URLs.
     """
     rows: list[dict[str, Any]] = []
-    files = list_met_parquet_files()
+    pinned = revision or dataset_revision()
+    files = list_met_parquet_files(pinned)
     for index, repo_path in enumerate(files, 1):
-        shard_rows = read_parquet_image_rows(repo_path)
+        shard_rows = read_parquet_image_rows(repo_path, pinned)
         rows.extend(shard_rows)
         print(
             f"listed parquet shard {index}/{len(files)}: "
@@ -201,7 +209,7 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
     _write_cache(MET_CACHE_PATH, rows)
     MET_CACHE_DONE_PATH.parent.mkdir(parents=True, exist_ok=True)
     MET_CACHE_DONE_PATH.write_text(
-        cache_marker(files, dataset_revision(), len(rows)) + "\n",
+        cache_marker(files, pinned, len(rows)) + "\n",
         encoding="utf-8",
     )
     print(f"cached {len(rows)} Met objects with primary images", flush=True)
@@ -210,12 +218,13 @@ def fetch_met_image_rows(limit: int | None = None) -> list[dict[str, Any]]:
 
 def iter_met_rows(limit: int | None = None) -> Iterator[dict[str, Any]]:
     """Yield Met rows with a primary image from the Hugging Face parquet files."""
-    files = list_met_parquet_files()
+    revision = dataset_revision()
+    files = list_met_parquet_files(revision)
     cached = iter_cached_met_rows(limit=limit, files=files)
     if cached is not None:
         yield from cached
         return
-    yield from fetch_met_image_rows(limit=limit)
+    yield from fetch_met_image_rows(limit=limit, revision=revision)
 
 
 def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
